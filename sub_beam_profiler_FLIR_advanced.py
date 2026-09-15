@@ -200,7 +200,10 @@ class BeamProfilerFLIR:
 
         bottom = tk.Frame(self.root, bg="#ECEFF1")
         bottom.pack(fill=tk.X, padx=10, pady=(0, 8))
-        tk.Button(bottom, text="💾 Save ROI CSV", command=self.save_roi_csv).pack(side=tk.LEFT, padx=2)
+        tk.Button(bottom, text="💾 Save Dark CSV",
+          command=lambda: self.save_roi_csv("Dark")).pack(side=tk.LEFT, padx=2)
+        tk.Button(bottom, text="💾 Save Beam CSV",
+          command=lambda: self.save_roi_csv("Laser")).pack(side=tk.LEFT, padx=2)
         tk.Button(bottom, text="🖼 Save image", command=self.save_image).pack(side=tk.LEFT, padx=2)
         tk.Button(bottom, text="📊 Save report CSV", command=self.save_report).pack(side=tk.LEFT, padx=2)
         tk.Button(bottom, text="⚙ Camera settings", command=self.show_camera_info).pack(side=tk.RIGHT, padx=2)
@@ -1021,7 +1024,7 @@ class BeamProfilerFLIR:
     # ------------------------------------------------------------------
     # Saving
     # ------------------------------------------------------------------
-    def save_roi_csv(self):
+    def save_roi_csv(self, image_type="Laser"):
         if self.analysis_frame is None:
             return
         path = filedialog.asksaveasfilename(initialdir=str(Path.home()/"Desktop"),
@@ -1040,9 +1043,14 @@ class BeamProfilerFLIR:
         xs = (np.arange(roi.shape[1]) + ox) * sx if sx else np.arange(roi.shape[1]) + ox
         ys = (np.arange(roi.shape[0]) + oy) * sy if sy else np.arange(roi.shape[0]) + oy
         with open(path, "w", encoding="utf-8") as f:
-            f.write(f"# Camera,{CAMERA_MODEL}\n# Serial,{CAMERA_SERIAL}\n# Wavelength,{self.wavelength_var.get()}\n")
-            f.write(f"# TubeLens,{self.tube_lens_var.get()}\n# PixelFormat,{self.last_pixel_format}\n")
+            f.write(f"# Camera,{CAMERA_MODEL}\n")
+            f.write(f"# Serial,{CAMERA_SERIAL}\n")
+            f.write(f"# Wavelength,{self.wavelength_var.get()}\n")
+            f.write(f"# TubeLens,{self.tube_lens_var.get()}\n")
+            f.write(f"# PixelFormat,{self.last_pixel_format}\n")
+            f.write(f"# ImageType,{image_type}\n")
             f.write("Y,X,Intensity\n")
+        
             for j, y in enumerate(ys):
                 for i, x in enumerate(xs):
                     f.write(f"{y:.8g},{x:.8g},{roi[j,i]:.8g}\n")
