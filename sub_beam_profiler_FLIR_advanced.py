@@ -1049,6 +1049,9 @@ class BeamProfilerFLIR:
             f.write(f"# TubeLens,{self.tube_lens_var.get()}\n")
             f.write(f"# PixelFormat,{self.last_pixel_format}\n")
             f.write(f"# ImageType,{image_type}\n")
+            f.write(f"# Scale X,{self.scale_x_var.get()} um/px\n")
+            f.write(f"# Scale Y,{self.scale_y_var.get()} um/px\n")
+            f.write(f"# Rotation,{self.rotation_var.get()} deg\n")
             f.write("Y,X,Intensity\n")
         
             for j, y in enumerate(ys):
