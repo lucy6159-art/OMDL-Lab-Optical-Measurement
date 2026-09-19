@@ -4,6 +4,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, filedialog, ttk
 import numpy as np
+from omdl_csv_utils import prompt_metadata, build_filename, write_metadata
 import serial
 import threading
 
@@ -30,6 +31,7 @@ class StabilityMeasurementVI:
 
         # 플롯 스케일 제어 플래그
         self.auto_scale_enabled = True
+        self.initial_peak = None
 
         # --- 레이아웃 분할 ---
         self.left_frame = tk.Frame(self.window, width=360, padx=12, pady=12, bg="#ECEFF1")
@@ -66,27 +68,76 @@ class StabilityMeasurementVI:
         config_box = tk.LabelFrame(self.left_frame, text=" ⚙️ Stability Configuration ", font=("맑은 고딕", 10, "bold"), bg="#ECEFF1", fg="#E65100", padx=5, pady=5)
         config_box.pack(fill=tk.X, pady=4)
 
-        self.mode_var = tk.StringVar(self.window, value="continuous")
-        tk.Label(config_box, text="▶ Measurement Mode:", bg="#ECEFF1", font=("맑은 고딕", 9, "bold")).pack(anchor="w", pady=2)
-        tk.Radiobutton(config_box, text="Continuous (셔터 상시 개방)", variable=self.mode_var, value="continuous", bg="#ECEFF1", font=("맑은 고딕", 9)).pack(anchor="w", padx=10)
-        tk.Radiobutton(config_box, text="Shutter-Controlled (특정 간격 개폐)", variable=self.mode_var, value="shutter", bg="#ECEFF1", font=("맑은 고딕", 9)).pack(anchor="w", padx=10)
+        # Continuous illumination scheme.
+        tk.Label(
+            config_box,
+            text="▶ Illumination Scheme:",
+            bg="#ECEFF1",
+            font=("맑은 고딕", 9, "bold")
+        ).pack(anchor="w", pady=2)
 
-        tk.Label(config_box, text="▶ Total Duration (Minutes):", bg="#ECEFF1", font=("맑은 고딕", 9, "bold")).pack(anchor="w", pady=(6,2))
-        self.duration_entry = tk.Entry(config_box, justify='center', font=("Consolas", 10), bd=2)
-        self.duration_entry.insert(0, "5.0")  
+        tk.Label(
+            config_box,
+            text="Continuous laser ON during the entire measurement",
+            bg="#ECEFF1",
+            fg="#C62828",
+            font=("맑은 고딕", 9, "bold")
+        ).pack(anchor="w", padx=10, pady=(0, 6))
+
+        tk.Label(
+            config_box,
+            text="▶ Total Duration (Minutes):",
+            bg="#ECEFF1",
+            font=("맑은 고딕", 9, "bold")
+        ).pack(anchor="w", pady=(4, 2))
+
+        self.duration_entry = tk.Entry(
+            config_box,
+            justify="center",
+            font=("Consolas", 10),
+            bd=2
+        )
+        self.duration_entry.insert(0, "5.0")
         self.duration_entry.pack(fill=tk.X, pady=2)
 
-        tk.Label(config_box, text="▶ Interval Time (Seconds):", bg="#ECEFF1", font=("맑은 고딕", 9, "bold")).pack(anchor="w", pady=(6,2))
-        self.interval_entry = tk.Entry(config_box, justify='center', font=("Consolas", 10), bd=2)
-        self.interval_entry.insert(0, "10")  
-        self.interval_entry.pack(fill=tk.X, pady=2)
-        
-        self.lbl_interval_hint = tk.Label(config_box, text="* Continuous 모드 시 최단 시간 연속 획득", font=("맑은 고딕", 8, "italic"), fg="#546E7A", bg="#ECEFF1")
-        self.lbl_interval_hint.pack(anchor="w")
+        tk.Label(
+            config_box,
+            text="▶ Measurement Interval (Seconds):",
+            bg="#ECEFF1",
+            font=("맑은 고딕", 9, "bold")
+        ).pack(anchor="w", pady=(6, 2))
 
-        tk.Label(config_box, text="▶ Shutter COM Port:", bg="#ECEFF1", font=("맑은 고딕", 9, "bold")).pack(anchor="w", pady=(6,2))
-        self.shutter_com_entry = tk.Entry(config_box, justify='center', font=("Consolas", 10), bd=2)
-        self.shutter_com_entry.insert(0, "COM5") # 기본값 COM5로 수정됨
+        self.interval_entry = tk.Entry(
+            config_box,
+            justify="center",
+            font=("Consolas", 10),
+            bd=2
+        )
+        self.interval_entry.insert(0, "10")
+        self.interval_entry.pack(fill=tk.X, pady=2)
+
+        tk.Label(
+            config_box,
+            text="* 각 스펙트럼 측정 시작 시점을 기준으로 반복 측정",
+            font=("맑은 고딕", 8, "italic"),
+            fg="#546E7A",
+            bg="#ECEFF1"
+        ).pack(anchor="w")
+
+        tk.Label(
+            config_box,
+            text="▶ Shutter COM Port:",
+            bg="#ECEFF1",
+            font=("맑은 고딕", 9, "bold")
+        ).pack(anchor="w", pady=(6, 2))
+
+        self.shutter_com_entry = tk.Entry(
+            config_box,
+            justify="center",
+            font=("Consolas", 10),
+            bd=2
+        )
+        self.shutter_com_entry.insert(0, "COM5")
         self.shutter_com_entry.pack(fill=tk.X, pady=2)
 
         # --------------------------------------------------------
@@ -327,104 +378,223 @@ class StabilityMeasurementVI:
             if isinstance(child, tk.Frame): child.config(bg=bg_color)
             
     def start_measurement(self):
-        if self.is_measuring: return
+        if self.is_measuring:
+            return
+
         try:
-            self.total_duration_sec = float(self.duration_entry.get()) * 60.0
-            self.interval_sec = float(self.interval_entry.get())
-            
-            if self.total_duration_sec <= 0 or self.interval_sec <= 0:
-                messagebox.showerror("입력 오류", "측정 시간과 주기는 0보다 커야 합니다.")
+            self.total_duration_sec = (
+                float(self.duration_entry.get()) * 60.0
+            )
+            self.interval_sec = float(
+                self.interval_entry.get()
+            )
+
+            if (
+                self.total_duration_sec <= 0
+                or self.interval_sec <= 0
+            ):
+                messagebox.showerror(
+                    "입력 오류",
+                    "측정 시간과 주기는 0보다 커야 합니다."
+                )
                 return
+
         except ValueError:
-            messagebox.showerror("입력 오류", "측정 조건 값에 유효한 숫자를 입력해 주세요.")
+            messagebox.showerror(
+                "입력 오류",
+                "측정 조건 값에 유효한 숫자를 입력해 주세요."
+            )
+            return
+
+        if not self.shutter:
+            messagebox.showerror(
+                "셔터 미연결",
+                "Continuous stability 측정은 SC10 셔터가 필요합니다."
+            )
+            return
+
+        if not self.andor or not self.camera_initialized:
+            messagebox.showerror(
+                "CCD 미연결",
+                "Andor CCD가 연결되어 있어야 안정성 측정을 시작할 수 있습니다."
+            )
             return
 
         self.is_measuring = True
         self.stop_requested = False
         self.stability_results.clear()
-        
-        # 버튼 및 상태 업데이트
-        self.btn_measure.config(state=tk.DISABLED, bg="#546E7A")
-        self.btn_stop.config(state=tk.NORMAL, bg="#C62828")
-        
-        self.set_save_panel_state(tk.DISABLED, "#CFD8DC") # 저장 패널 잠금
-        self.status_banner_lbl.config(text="🟡 안정성(Stability) 측정 진행 중...", fg="#E65100")
-        self.indicator_label.config(text="🟡 MEASURING...", bg="#E65100", fg="white")
-        
+        self.initial_peak = None
+
+        self.btn_measure.config(
+            state=tk.DISABLED,
+            bg="#546E7A"
+        )
+        self.btn_stop.config(
+            state=tk.NORMAL,
+            bg="#C62828"
+        )
+
+        self.set_save_panel_state(
+            tk.DISABLED,
+            "#CFD8DC"
+        )
+
+        self.status_banner_lbl.config(
+            text="🟡 안정성 측정 진행 중 — 레이저 연속 조사",
+            fg="#E65100"
+        )
+
+        self.indicator_label.config(
+            text="🟡 LASER ON / MEASURING",
+            bg="#E65100",
+            fg="white"
+        )
+
         self.overlap_canvas.delete("all")
         self.decay_canvas.delete("all")
-        self.progress_bar['value'] = 0
+        self.progress_bar["value"] = 0
 
-        self.measure_thread = threading.Thread(target=self.measurement_loop, daemon=True)
+        # Open the shutter once and keep it open throughout the run.
+        self.send_shutter_cmd("ens")
+
+        self.measure_thread = threading.Thread(
+            target=self.measurement_loop,
+            daemon=True
+        )
         self.measure_thread.start()
 
     def measurement_loop(self):
         start_time = time.time()
-        last_interval_time = 0.0
-        mode = self.mode_var.get()
-
-        if mode == "continuous":
-            self.send_shutter_cmd("ens")
+        next_measurement_time = start_time
 
         while self.is_measuring:
-            current_elapsed = time.time() - start_time
-            if current_elapsed >= self.total_duration_sec or self.stop_requested:
+            now = time.time()
+            elapsed = now - start_time
+
+            if elapsed >= self.total_duration_sec or self.stop_requested:
                 break
 
-            should_measure = False
-            if mode == "continuous":
-                should_measure = True
-            else:
-                if current_elapsed - last_interval_time >= self.interval_sec or len(self.stability_results) == 0:
-                    should_measure = True
+            wait_time = next_measurement_time - now
+            if wait_time > 0:
+                time.sleep(wait_time)
 
-            if should_measure:
-                if mode == "shutter":
-                    self.send_shutter_cmd("ens")
-                    time.sleep(0.15)
-                    self.window.update() # UI 프리징 방지
+            if not self.is_measuring or self.stop_requested:
+                break
 
-                spectrum = self.get_spectrum_data()
-                peak_val = float(np.max(spectrum))
+            measurement_start = time.time()
 
-                self.stability_results.append({
-                    "time_sec": current_elapsed,
-                    "spectrum": spectrum,
-                    "peak": peak_val
-                })
+            spectrum = self.get_spectrum_data()
 
-                if mode == "shutter":
-                    self.send_shutter_cmd("dis")
+            if spectrum is None:
+                self.stop_requested = True
+                self.window.after(
+                    0,
+                    lambda: messagebox.showerror(
+                        "측정 오류",
+                        "스펙트럼 데이터를 획득하지 못했습니다. 실제 CCD 상태를 확인하세요."
+                    )
+                )
+                break
 
-                last_interval_time = current_elapsed
-                self.window.after(0, self.draw_all_stability_plots)
+            current_elapsed = measurement_start - start_time
 
-            self.window.after(0, self.update_digital_clock, current_elapsed)
-            time.sleep(0.05)
+            peak_val = float(np.max(spectrum))
+            integrated_val = float(np.sum(spectrum))
 
-        self.finish_measurement_sequence()
+            if self.initial_peak is None:
+                self.initial_peak = peak_val
+
+            peak_percent = (
+                (peak_val / self.initial_peak) * 100.0
+                if self.initial_peak > 0
+                else np.nan
+            )
+
+            self.stability_results.append({
+                "time_sec": current_elapsed,
+                "spectrum": np.asarray(
+                    spectrum, dtype=np.float32
+                ).copy(),
+                "peak": peak_val,
+                "integrated": integrated_val,
+                "peak_percent": peak_percent
+            })
+
+            self.window.after(
+                0,
+                self.draw_all_stability_plots
+            )
+
+            next_measurement_time = (
+                measurement_start + self.interval_sec
+            )
+
+            self.window.after(
+                0,
+                self.update_digital_clock,
+                min(
+                    current_elapsed,
+                    self.total_duration_sec
+                )
+            )
+
+        self.window.after(
+            0,
+            self.finish_measurement_sequence
+        )
 
     def get_spectrum_data(self):
-        if self.andor and self.camera_initialized:
-            try:
-                self.andor.StartAcquisition()
-                status = ctypes.c_int()
-                while True:
-                    self.andor.GetStatus(ctypes.byref(status))
-                    if status.value == 20073: 
-                        time.sleep(0.005)
-                        self.window.update()
-                    else: break
-                data_buf = (ctypes.c_long * self.num_channels)()
-                self.andor.GetAcquiredData(data_buf, ctypes.c_ulong(self.num_channels))
-                return np.array(data_buf[:], dtype=np.float32)
-            except: pass
-        
-        elapsed = self.stability_results[-1]["time_sec"] if self.stability_results else 0.0
-        decay_factor = np.exp(-elapsed / (self.total_duration_sec * 0.45)) 
-        base_intensity = 500 + 4500 * decay_factor
-        base = np.exp(-((np.linspace(-1.8, 1.8, self.num_channels))**2)) * base_intensity
-        return base + np.random.normal(0, 15, self.num_channels)
+        if not (
+            self.andor
+            and self.camera_initialized
+        ):
+            return None
+
+        try:
+            self.andor.StartAcquisition()
+
+            status = ctypes.c_int()
+            timeout_deadline = time.time() + 60.0
+
+            while True:
+                self.andor.GetStatus(
+                    ctypes.byref(status)
+                )
+
+                if status.value != 20073:
+                    break
+
+                if time.time() > timeout_deadline:
+                    raise TimeoutError(
+                        "Andor acquisition timeout"
+                    )
+
+                time.sleep(0.005)
+
+            data_buf = (
+                ctypes.c_long * self.num_channels
+            )()
+
+            ret = self.andor.GetAcquiredData(
+                data_buf,
+                ctypes.c_ulong(
+                    self.num_channels
+                )
+            )
+
+            if ret != 20002:
+                raise RuntimeError(
+                    f"Andor GetAcquiredData failed: {ret}"
+                )
+
+            return np.asarray(
+                data_buf[:],
+                dtype=np.float32
+            )
+
+        except Exception as e:
+            print("[Stability CCD]", e)
+            return None
 
     def update_digital_clock(self, elapsed):
         elapsed_str = time.strftime('%H:%M:%S', time.gmtime(elapsed))
@@ -439,8 +609,15 @@ class StabilityMeasurementVI:
         self.stop_requested = True
         self.is_measuring = False
 
+        # Turn off the laser immediately on manual STOP.
+        try:
+            self.send_shutter_cmd("dis")
+        except Exception:
+            pass
+
     def reset_graph_data(self):
         self.stability_results.clear()
+        self.initial_peak = None
         self.clear_all_canvases_to_empty()
         self.set_save_panel_state(tk.DISABLED, "#CFD8DC")
         self.lbl_timer_banner.config(text="00:00:00 / 00:00:00")
@@ -449,23 +626,51 @@ class StabilityMeasurementVI:
 
     def finish_measurement_sequence(self):
         self.is_measuring = False
-        self.send_shutter_cmd("dis") 
 
-        self.btn_measure.config(state=tk.NORMAL, bg="#2E7D32")
-        self.btn_stop.config(state=tk.DISABLED, bg="#546E7A")
-        
+        # Always close the shutter when the run ends.
+        self.send_shutter_cmd("dis")
+
+        self.btn_measure.config(
+            state=tk.NORMAL,
+            bg="#2E7D32"
+        )
+        self.btn_stop.config(
+            state=tk.DISABLED,
+            bg="#546E7A"
+        )
+
         if self.stop_requested:
-            self.status_banner_lbl.config(text="🛑 측정 비상 강제 종료됨. (현재까지의 데이터 저장 가능)", fg="#C62828")
-            self.indicator_label.config(text="🔴 FORCE STOPPED", bg="#334155", fg="#EF4444")
+            self.status_banner_lbl.config(
+                text="🛑 측정 중지됨. 현재까지의 데이터 저장 가능",
+                fg="#C62828"
+            )
+            self.indicator_label.config(
+                text="🔴 STOPPED",
+                bg="#334155",
+                fg="#EF4444"
+            )
         else:
-            self.status_banner_lbl.config(text="✅ 측정 완료! 파일 경로 및 이름을 입력하고 저장하세요.", fg="#2E7D32")
-            self.indicator_label.config(text="🟢 COMPLETE", bg="#2E7D32", fg="white")
-            self.update_digital_clock(self.total_duration_sec)
+            self.status_banner_lbl.config(
+                text="✅ 연속 조사 안정성 측정 완료!",
+                fg="#2E7D32"
+            )
+            self.indicator_label.config(
+                text="🟢 COMPLETE",
+                bg="#2E7D32",
+                fg="white"
+            )
+            self.update_digital_clock(
+                self.total_duration_sec
+            )
 
-        # 🟢 측정이 끝나면 저장 패널 시각적 활성화
         if self.stability_results:
-            self.set_save_panel_state(tk.NORMAL, "#ECEFF1")
-            self.btn_save.config(bg="#1565C0")
+            self.set_save_panel_state(
+                tk.NORMAL,
+                "#ECEFF1"
+            )
+            self.btn_save.config(
+                bg="#1565C0"
+            )
 
     # --------------------------------------------------------
     # 📈 연회색 격자 모눈 배경 가동 벡터 드로잉 엔진
@@ -525,28 +730,105 @@ class StabilityMeasurementVI:
         if DW < 10: DW, DH = 850, 400
         dgw, dgh = DW - pad_l - pad_r, DH - pad_t - pad_b
 
-        times = np.array([item["time_sec"] for item in self.stability_results])
-        peaks = np.array([item["peak"] for item in self.stability_results])
+        times = np.array([
+            item["time_sec"]
+            for item in self.stability_results
+        ])
+        peaks = np.array([
+            item["peak"]
+            for item in self.stability_results
+        ])
+        peak_percent = np.array([
+            item.get("peak_percent", np.nan)
+            for item in self.stability_results
+        ])
 
         max_x_time = max(times[-1], self.total_duration_sec) if len(times) > 0 else self.total_duration_sec
         
         if self.auto_scale_enabled:
-            max_y2 = max(np.max(peaks), 10.0) * 1.15 if len(peaks) > 0 else 10.0
+            finite_pct = peak_percent[
+                np.isfinite(peak_percent)
+            ]
+            max_y2 = (
+                max(
+                    np.max(finite_pct)
+                    if len(finite_pct) > 0
+                    else 100.0,
+                    100.0
+                ) * 1.10
+            )
         else:
-            max_y2 = 6000.0
+            max_y2 = 110.0
 
-        self.draw_axis_skeleton_with_gray_grid(canvas2, DW, DH, pad_l, pad_r, pad_t, pad_b, 0, max_x_time, 0, max_y2)
+        self.draw_axis_skeleton_with_gray_grid(
+            canvas2,
+            DW,
+            DH,
+            pad_l,
+            pad_r,
+            pad_t,
+            pad_b,
+            0,
+            max_x_time,
+            0,
+            max_y2
+        )
 
         decay_pts = []
-        for tx, py in zip(times, peaks):
-            cx = pad_l + (tx / max_x_time) * dgw
-            cy = DH - pad_b - (py / max_y2) * dgh
-            cy_cl = max(pad_t, min(DH - pad_b, cy))
-            decay_pts.append((cx, cy_cl))
-            canvas2.create_oval(cx-3.5, cy_cl-3.5, cx+3.5, cy_cl+3.5, fill="#FF9800", outline="#1E1E1E", width=1)
 
-        for i in range(len(decay_pts) - 1):
-            canvas2.create_line(decay_pts[i][0], decay_pts[i][1], decay_pts[i+1][0], decay_pts[i+1][1], fill="#FF9800", width=1.8)
+        for tx, pct in zip(
+            times,
+            peak_percent
+        ):
+            if not np.isfinite(pct):
+                continue
+
+            cx = (
+                pad_l
+                + (tx / max_x_time) * dgw
+            )
+            cy = (
+                DH - pad_b
+                - (pct / max_y2) * dgh
+            )
+            cy_cl = max(
+                pad_t,
+                min(DH - pad_b, cy)
+            )
+
+            decay_pts.append(
+                (cx, cy_cl)
+            )
+
+            canvas2.create_oval(
+                cx - 3.5,
+                cy_cl - 3.5,
+                cx + 3.5,
+                cy_cl + 3.5,
+                fill="#FF9800",
+                outline="#1E1E1E",
+                width=1
+            )
+
+        for i in range(
+            len(decay_pts) - 1
+        ):
+            canvas2.create_line(
+                decay_pts[i][0],
+                decay_pts[i][1],
+                decay_pts[i + 1][0],
+                decay_pts[i + 1][1],
+                fill="#FF9800",
+                width=1.8
+            )
+
+        canvas2.create_text(
+            DW / 2,
+            18,
+            text="Relative Peak Intensity (%)",
+            fill="#FF9800",
+            font=("맑은 고딕", 10, "bold")
+        )
 
     def draw_empty_axis(self, canvas):
         canvas.delete("all")
@@ -562,42 +844,122 @@ class StabilityMeasurementVI:
     # 💾 시계열 데이터 백업 저장 모듈
     # --------------------------------------------------------
     def save_stability_data(self):
-        if not self.stability_results: return
-        folder = self.path_entry.get().strip()
+        if not self.stability_results:
+            return
+
         sample_name = self.sample_entry.get().strip()
-        default_name = f"{sample_name}_StabilityResult.csv"
+
+        metadata = prompt_metadata(
+            self.window,
+            "Stability",
+            defaults={
+                "SampleID": sample_name or "S01",
+                "Geometry": "Surface",
+                "Condition": "ContinuousLaser",
+            },
+            geometry_options=["Surface", "Edge"],
+        )
+
+        if metadata is None:
+            return
+
+        metadata["Condition"] = (
+            metadata.get("Condition")
+            or "ContinuousLaser"
+        )
 
         file_path = filedialog.asksaveasfilename(
-            initialdir=folder, initialfile=default_name,
-            defaultextension=".csv", filetypes=[("CSV 데이터", "*.csv")]
+            initialdir=self.path_entry.get().strip() or str(Path.home() / "Desktop"),
+            initialfile=build_filename(metadata),
+            defaultextension=".csv",
+            filetypes=[("CSV 데이터", "*.csv")]
         )
-        if not file_path: return
+
+        if not file_path:
+            return
 
         try:
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(f"# === PHOTOSTABILITY DEGRADATION EXPORT ===\n")
-                f.write(f"# Sample Name: {sample_name}\n")
-                f.write(f"# Mode Selection: {self.mode_var.get().upper()}\n")
-                f.write(f"# Run Date/Time: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write(f"# Config Settings: Total Duration={self.duration_entry.get()} min, Interval={self.interval_entry.get()} sec\n")
-                f.write(f"# ------------------------------------------\n")
-                f.write("Time(Seconds),Peak_Intensity_a.u.,Full_Spectrum_Data...\n")
-                
-                for item in self.stability_results:
-                    spec_str = ",".join([f"{v:.1f}" for v in item["spectrum"]])
-                    f.write(f"{item['time_sec']:.2f},{item['peak']:.1f},{spec_str}\n")
+            with open(
+                file_path,
+                "w",
+                encoding="utf-8-sig",
+                newline=""
+            ) as f:
+                write_metadata(
+                    f,
+                    metadata,
+                    {
+                        "DataRole": "StabilityTimeSeries",
+                        "IlluminationScheme": "ContinuousLaserOn",
+                        "TotalDuration_min": self.duration_entry.get(),
+                        "MeasurementInterval_s": self.interval_entry.get(),
+                        "InitialPeak": self.initial_peak,
+                        "PointCount": len(self.stability_results),
+                    }
+                )
 
-            messagebox.showinfo("저장 완료", "안정성 장기 계측 보고서가 CSV 시트로 내보내기 완료되었습니다.")
+                header = [
+                    "Time_s",
+                    "Peak_Intensity_a.u.",
+                    "Relative_Peak_percent",
+                    "Integrated_Intensity_a.u.",
+                ]
+
+                # Keep the full spectrum in the same CSV for reproducibility.
+                first_spec = self.stability_results[0]["spectrum"]
+                header.extend(
+                    f"Spectrum_{i:04d}"
+                    for i in range(len(first_spec))
+                )
+
+                f.write(
+                    ",".join(header) + os.linesep
+                )
+
+                for item in self.stability_results:
+                    row = [
+                        f"{item['time_sec']:.6f}",
+                        f"{item['peak']:.8f}",
+                        f"{item['peak_percent']:.8f}",
+                        f"{item['integrated']:.8f}",
+                    ]
+
+                    row.extend(
+                        f"{float(v):.8f}"
+                        for v in item["spectrum"]
+                    )
+
+                    f.write(
+                        ",".join(row) + os.linesep
+                    )
+
+            messagebox.showinfo(
+                "저장 완료",
+                f"표준 Stability CSV 저장 완료: {file_path}"
+            )
+
         except Exception as e:
-            messagebox.showerror("오류", f"저장 중 에러가 발생했습니다:\n{str(e)}")
+            messagebox.showerror(
+                "저장 오류",
+                f"저장 중 에러가 발생했습니다: {e}"
+            )
+
 
     def on_closing(self):
         self.is_measuring = False
         
         # 1. 카메라 해제
+        self.is_measuring = False
+
         if self.andor and self.camera_initialized:
-            try: self.andor.ShutDown()
-            except: pass
+            try:
+                self.andor.AbortAcquisition()
+            except:
+                pass
+            try:
+                self.andor.ShutDown()
+            except:
+                pass
                 
         # 2. 분광기 리소스 반환 매핑 해제
         if self.shamrock and self.spec_initialized:

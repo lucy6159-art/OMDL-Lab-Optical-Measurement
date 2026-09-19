@@ -1,5 +1,6 @@
 import csv
-import os 
+import os
+import re
 from PIL import Image
 import numpy as np
 import tkinter as tk
@@ -86,18 +87,76 @@ def validate_csv(result):
 # Dark image csv 파일과 Others 구분
 #=============================
 def get_csv_type(result):
+    metadata = result.get("metadata", {})
 
-     image_type=result["metadata"].get("ImageType","")
-     image_type=image_type.strip().lower()
+    # Standardized OMDL CSV format takes priority.
+    measurement_type = str(
+        metadata.get("MeasurementType", "")
+    ).strip()
 
-     if image_type=="dark":
-          return "Dark"
+    if measurement_type:
+        normalized = measurement_type.lower().replace("-", "_")
 
-     elif image_type =="laser":
-          return "Laser"
+        standardized = {
+            "pl_ase": "PL_ASE",
+            "plase": "PL_ASE",
+            "pl": "PL_ASE",
+            "ase": "PL_ASE",
+            "absorption": "Absorption",
+            "beam": "Beam",
+            "beam_profiler": "Beam",
+            "stability": "Stability",
+            "vsl": "VSL",
+            "ses": "SES",
+            "motorscan": "MotorScan",
+            "motor_scan": "MotorScan",
+        }
 
-     else:
-          return "Unknown"
+        if normalized in standardized:
+            return standardized[normalized]
+
+    # Legacy Beam Profiler CSV support.
+    image_type = metadata.get(
+        "ImageType",
+        ""
+    )
+
+    image_type = image_type.strip().lower()
+
+    if image_type == "dark":
+        return "Dark"
+
+    if image_type == "laser":
+        return "Laser"
+
+    # Filename fallback for older files.
+    name = result.get(
+        "file_name",
+        ""
+    ).upper()
+
+    if "VSL" in name:
+        return "VSL"
+
+    if "SES" in name:
+        return "SES"
+
+    if "STABILITY" in name:
+        return "Stability"
+
+    if "MOTORSCAN" in name:
+        return "MotorScan"
+
+    if "ABSORPTION" in name:
+        return "Absorption"
+
+    if "BEAM" in name:
+        return "Beam"
+
+    if "PL_ASE" in name or "PLASE" in name:
+        return "PL_ASE"
+
+    return "Unknown"
 
 #=============================
 #측정 파일 분류 (얘가 beam 파일인지, 측정값 파일인지)
@@ -125,19 +184,51 @@ def classify_csv_file(csv_files):
 # 측정값 파일이라면 어떤 분석을 적용해야되는 케이스인가?
 #=============================
 def get_unknown_analysis_type(result):
+    csv_type = get_csv_type(result)
 
-    header = set(result["header"])
+    if csv_type != "Unknown":
+        return csv_type
 
-    # PL / ASE
+    header = set(result.get("header", []))
+
     if {"Wavelength_nm", "Intensity_Count"}.issubset(header):
         return "PL_ASE"
 
-    # Absorption
-    elif {"Wavelength(nm)", "Value"}.issubset(header):
+    if (
+        {"Wavelength_nm", "Absorbance"}.issubset(header)
+        or {"Wavelength(nm)", "Value"}.issubset(header)
+    ):
         return "Absorption"
 
-    else:
-        return "Unknown"
+    if (
+        {"Y_um", "X_um", "Intensity"}.issubset(header)
+        or {"Y", "X", "Intensity"}.issubset(header)
+    ):
+        return "Beam"
+
+    if (
+        {"Length_mm", "Edge_Emission_Intensity"}.issubset(header)
+    ):
+        return "VSL"
+
+    if (
+        {"Distance_mm", "Edge_Emission_Intensity"}.issubset(header)
+    ):
+        return "SES"
+
+    if (
+        {"Time_s", "Relative_Peak_percent"}.issubset(header)
+        or {"Time_Seconds", "Relative_Peak_percent"}.issubset(header)
+    ):
+        return "Stability"
+
+    if (
+        {"Position_mm", "Peak_Intensity_a.u."}.issubset(header)
+        or {"Position_mm", "Peak_Intensity"}.issubset(header)
+    ):
+        return "MotorScan"
+
+    return "Unknown"
 
 #==============================
 def get_beam_calibration(result):
@@ -159,8 +250,12 @@ def get_beam_calibration(result):
     metadata = result.get("metadata", {})
 
     try:
+        rotation_value = metadata.get(
+            "Rotation",
+            metadata.get("Rotation_deg", "")
+        )
         rotation = float(
-            metadata.get("Rotation", "")
+            str(rotation_value)
             .replace("deg", "")
             .strip()
         )
@@ -922,12 +1017,27 @@ class OMDLDataAnalyzer:
         # Loaded CSV files
         # ------------------------------------
         self.csv_files = []
+        self.filtered_csv_files = []
+        self.displayed_files = []
+
+        # Global filename / metadata filters
+        self.filter_fields = [
+            "Date", "SampleID", "Material", "Amount",
+            "Geometry", "MeasurementType", "Condition", "Replicate"
+        ]
+        self.filter_vars = {}
+        self.filter_combos = {}
+        self.filter_count_label = None
 
         # ------------------------------------
         # Analysis results
         # ------------------------------------
         self.beam_result = None
         self.absorbance_result = None
+
+        # Saved absorbance overlay
+        self.abs_overlay_mode_var = None
+        self.abs_overlay_file_vars = {}
 
         # ------------------------------------
         # PL / ASE datasets
@@ -940,6 +1050,18 @@ class OMDLDataAnalyzer:
         self.pl_selected_fwhm = None
 
         self.pl_file_vars = {}
+        self.pl_selected_dataset_name = None
+        self.pl_wavelength = None
+        self.pl_intensity = None
+
+        # ------------------------------------
+        # Other standardized measurement datasets
+        # ------------------------------------
+        self.other_file_vars = {}
+        self.other_plot_mode_var = None
+        self.other_ax = None
+        self.other_canvas = None
+
         # ------------------------------------
         # GUI
         # ------------------------------------
@@ -1042,6 +1164,65 @@ class OMDLDataAnalyzer:
         )
 
         # ======================================
+        # Global dataset filter
+        # ======================================
+        filter_box = tk.LabelFrame(
+            left,
+            text=" DATASET FILTER / OVERLAY GROUP ",
+            bg="#ECEFF1",
+            font=("맑은 고딕", 9, "bold")
+        )
+        filter_box.pack(fill=tk.X, pady=(0, 8))
+
+        filter_grid = tk.Frame(filter_box, bg="#ECEFF1")
+        filter_grid.pack(fill=tk.X, padx=6, pady=6)
+
+        for idx, field in enumerate(self.filter_fields):
+            row = idx // 2
+            col = (idx % 2) * 2
+            tk.Label(
+                filter_grid,
+                text=field.replace("MeasurementType", "Measurement"),
+                bg="#ECEFF1",
+                font=("맑은 고딕", 8, "bold"),
+                anchor="w"
+            ).grid(row=row, column=col, sticky="w", padx=(0, 3), pady=2)
+
+            var = tk.StringVar(value="All")
+            self.filter_vars[field] = var
+            combo = ttk.Combobox(
+                filter_grid, textvariable=var, state="readonly", width=13
+            )
+            combo.grid(row=row, column=col + 1, sticky="ew", padx=(0, 5), pady=2)
+            self.filter_combos[field] = combo
+
+        filter_grid.columnconfigure(1, weight=1)
+        filter_grid.columnconfigure(3, weight=1)
+
+        filter_buttons = tk.Frame(filter_box, bg="#ECEFF1")
+        filter_buttons.pack(fill=tk.X, padx=6, pady=(0, 6))
+        tk.Button(
+            filter_buttons, text="필터 적용", command=self.apply_filters,
+            bg="#546E7A", fg="white", relief=tk.FLAT,
+            font=("맑은 고딕", 8, "bold")
+        ).pack(side=tk.LEFT, padx=2)
+        tk.Button(
+            filter_buttons, text="전체 해제", command=self.clear_filters,
+            bg="#78909C", fg="white", relief=tk.FLAT,
+            font=("맑은 고딕", 8, "bold")
+        ).pack(side=tk.LEFT, padx=2)
+        tk.Button(
+            filter_buttons, text="선택 파일 조건", command=self.filter_from_selected_file,
+            bg="#607D8B", fg="white", relief=tk.FLAT,
+            font=("맑은 고딕", 8, "bold")
+        ).pack(side=tk.LEFT, padx=2)
+        self.filter_count_label = tk.Label(
+            filter_buttons, text="0 / 0 files", bg="#ECEFF1",
+            fg="#455A64", font=("Consolas", 8, "bold")
+        )
+        self.filter_count_label.pack(side=tk.RIGHT, padx=2)
+
+        # ======================================
         # File list
         # ======================================
         file_box = tk.LabelFrame(
@@ -1126,6 +1307,11 @@ class OMDLDataAnalyzer:
             bg="#F5F5F5"
         )
 
+        self.other_tab = tk.Frame(
+            self.notebook,
+            bg="#F5F5F5"
+        )
+
         self.notebook.add(
             self.beam_tab,
             text="  Beam Profile  "
@@ -1141,13 +1327,124 @@ class OMDLDataAnalyzer:
             text="  Absorption  "
         )
 
+        self.notebook.add(
+            self.other_tab,
+            text="  VSL / SES / Stability  "
+        )
+
         self.build_beam_tab()
         self.build_pl_tab()
         self.build_absorption_tab()
+        self.build_other_tab()
+        self.filtered_csv_files=[]
+        self._update_filter_choices()
 
     # =========================================
     # CSV 파일 추가
     # =========================================
+    def get_dataset_metadata(self, result):
+        """Normalized OMDL metadata; standardized filename is a fallback."""
+        metadata = dict(result.get("metadata", {}))
+        filename = result.get("file_name", "")
+        pattern = re.compile(
+            r"^(?P<Date>\d{8})_(?P<SampleID>[^_]+)_(?P<Material>[^_]+)_"
+            r"(?P<Amount>[^_]+)_(?P<Geometry>Surface|Edge|Optics)_"
+            r"(?P<MeasurementType>PL_ASE|Absorption|VSL|SES|Beam|Stability|MotorScan)"
+            r"(?:_(?P<Condition>.*?))?_R(?P<Replicate>\d+)\.csv$",
+            re.IGNORECASE
+        )
+        match=pattern.match(filename)
+        if match:
+            for key,value in match.groupdict().items():
+                if value is not None and not str(metadata.get(key," ")).strip():
+                    metadata[key]=value
+        measurement=str(metadata.get("MeasurementType","")).strip()
+        metadata["MeasurementType"] = measurement or get_unknown_analysis_type(result)
+        if "Replicate" in metadata:
+            try:
+                metadata["Replicate"]=str(int(float(metadata["Replicate"])))
+            except Exception:
+                metadata["Replicate"]=str(metadata["Replicate"]).strip()
+        return metadata
+
+    @staticmethod
+    def _norm_filter_value(value, field=None):
+        text = str(value or "").strip().casefold()
+        text = re.sub(r"\s+", "", text)
+        if field == "Date":
+            text = text.replace("-", "")
+        if field == "Amount":
+            text = text.replace("p", ".")
+        return text
+
+    def _matches_filters(self, result, filters=None):
+        if filters is None:
+            filters={field:var.get() for field,var in self.filter_vars.items()}
+        metadata=self.get_dataset_metadata(result)
+        for field,wanted in filters.items():
+            if str(wanted or "All")=="All":
+                continue
+            if self._norm_filter_value(metadata.get(field,""), field) != self._norm_filter_value(wanted, field):
+                return False
+        return True
+
+    def _update_filter_choices(self):
+        for field in self.filter_fields:
+            values={"All"}
+            for result in self.csv_files:
+                value=str(self.get_dataset_metadata(result).get(field,"")).strip()
+                if value: values.add(value)
+            ordered=["All"]+sorted([v for v in values if v!="All"],key=lambda x:x.casefold())
+            combo=self.filter_combos.get(field)
+            if combo is not None:
+                combo["values"]=ordered
+                if self.filter_vars[field].get() not in ordered:
+                    self.filter_vars[field].set("All")
+
+    def apply_filters(self):
+        filters={field:var.get() for field,var in self.filter_vars.items()}
+        self.filtered_csv_files=[r for r in self.csv_files if self._matches_filters(r,filters)]
+        if self.filter_count_label is not None:
+            self.filter_count_label.config(text=f"{len(self.filtered_csv_files)} / {len(self.csv_files)} files")
+        self.refresh_file_list()
+
+    def clear_filters(self):
+        for var in self.filter_vars.values(): var.set("All")
+        self.apply_filters()
+
+    def filter_from_selected_file(self):
+        selection=self.file_listbox.curselection()
+        if not selection or selection[0]>=len(self.displayed_files):
+            messagebox.showwarning("필터","파일 목록에서 기준 파일을 하나 선택하세요.")
+            return
+        metadata=self.get_dataset_metadata(self.displayed_files[selection[0]])
+        for field in self.filter_fields:
+            value=str(metadata.get(field,"")).strip()
+            if value: self.filter_vars[field].set(value)
+        self.apply_filters()
+
+    def select_all_checkboxes(self, vars_dict, callback=None):
+        for var in vars_dict.values(): var.set(True)
+        if callback: callback()
+
+    def select_none_checkboxes(self, vars_dict, callback=None):
+        for var in vars_dict.values(): var.set(False)
+        if callback: callback()
+
+    def get_matching_condition_results(self, reference_name, allowed_types=None):
+        reference=self.find_result_by_name(reference_name)
+        if reference is None: return []
+        ref_md=self.get_dataset_metadata(reference)
+        fields=["SampleID","Material","Amount","Geometry","Condition"]
+        matches=[]
+        for result in self.filtered_csv_files:
+            csv_type=get_csv_type(result)
+            if allowed_types is not None and csv_type not in allowed_types: continue
+            md=self.get_dataset_metadata(result)
+            if all(self._norm_filter_value(md.get(f,""), f)==self._norm_filter_value(ref_md.get(f,""), f) for f in fields):
+                matches.append(result["file_name"])
+        return matches
+
     def add_csv_files(self):
 
         paths = filedialog.askopenfilenames(
@@ -1190,85 +1487,44 @@ class OMDLDataAnalyzer:
                     f"{os.path.basename(path)}\n{e}"
                 )
 
+        if all(var.get()=="All" for var in self.filter_vars.values()):
+            self.filtered_csv_files=list(self.csv_files)
+        else:
+            self.apply_filters()
+            return
+
         self.refresh_file_list()
 
     # =========================================
     # 파일 목록 갱신
     # =========================================
     def refresh_file_list(self):
-
-        self.file_listbox.delete(
-            0,
-            tk.END
-        )
-
-        for result in self.csv_files:
-
-            csv_type = get_csv_type(
-                result
-            )
-
-            analysis_type = get_unknown_analysis_type(
-                result
-            )
-
-            if (
-                csv_type == "Unknown"
-                and analysis_type != "Unknown"
-            ):
-                display_type = analysis_type
-            else:
-                display_type = csv_type
-
-            self.file_listbox.insert(
-                tk.END,
-                f"[{display_type:<10}] {result['file_name']}"
-            )
-
+        self.displayed_files=list(self.filtered_csv_files)
+        self.file_listbox.delete(0,tk.END)
+        for result in self.displayed_files:
+            csv_type=get_csv_type(result)
+            analysis_type=get_unknown_analysis_type(result)
+            display_type=analysis_type if csv_type=="Unknown" and analysis_type!="Unknown" else csv_type
+            self.file_listbox.insert(tk.END,f"[{display_type:<10}] {result['file_name']}")
+        self._update_filter_choices()
+        if self.filter_count_label is not None:
+            self.filter_count_label.config(text=f"{len(self.displayed_files)} / {len(self.csv_files)} files")
         self.refresh_file_choices()
 
-    # =========================================
-    # 파일 선택
-    # =========================================
-    def on_file_select(self, event=None):
-
-        selection = self.file_listbox.curselection()
-
-        if not selection:
-            return
-
-        result = self.csv_files[
-            selection[0]
-        ]
-
-        csv_type = get_csv_type(
-            result
-        )
-
-        analysis_type = get_unknown_analysis_type(
-            result
-        )
-
-        if (
-            csv_type == "Unknown"
-            and analysis_type != "Unknown"
-        ):
-            display_type = analysis_type
-        else:
-            display_type = csv_type
-
-        metadata = result["metadata"]
-
-        self.file_info.config(
-            text=(
-                f"File : {result['file_name']}\n"
-                f"Type : {display_type}\n"
-                f"Rows : {len(result['data'])}\n"
-                f"Header: {', '.join(result['header'])}\n\n"
-                f"Metadata\n"
-                f"{self.format_metadata(metadata)}"
-            )
-        )
+    def on_file_select(self,event=None):
+        selection=self.file_listbox.curselection()
+        if not selection or selection[0]>=len(self.displayed_files): return
+        result=self.displayed_files[selection[0]]
+        csv_type=get_csv_type(result)
+        analysis_type=get_unknown_analysis_type(result)
+        display_type=analysis_type if csv_type=="Unknown" and analysis_type!="Unknown" else csv_type
+        self.file_info.config(text=(
+            f"File : {result['file_name']}\n"
+            f"Type : {display_type}\n"
+            f"Rows : {len(result['data'])}\n"
+            f"Header: {', '.join(result['header'])}\n\n"
+            f"Metadata\n{self.format_metadata(result['metadata'])}"
+        ))
 
     # =========================================
     # Metadata 표시
@@ -1296,29 +1552,33 @@ class OMDLDataAnalyzer:
     # =========================================
     def refresh_file_choices(self):
 
-        choices = [
-            result["file_name"]
-            for result in self.csv_files
-        ]
+        filtered = list(self.filtered_csv_files)
+        all_choices = [result["file_name"] for result in filtered]
 
-        self.beam_dark_combo["values"] = choices
-        self.beam_laser_combo["values"] = choices
+        # Beam: keep legacy Dark/Laser and standardized Beam files visible.
+        beam_choices = [
+            result["file_name"]
+            for result in filtered
+            if get_csv_type(result) in {"Dark", "Laser", "Beam"}
+        ]
+        self.beam_dark_combo["values"] = beam_choices
+        self.beam_laser_combo["values"] = beam_choices
 
         # --------------------------------------
         # PL / ASE checkbox list
         # --------------------------------------
-
         for widget in self.pl_file_check_frame.winfo_children():
             widget.destroy()
 
         self.pl_file_vars = {}
+        pl_results = [
+            result for result in filtered
+            if get_csv_type(result) == "PL_ASE"
+        ]
 
-        for name in choices:
-
-            var = tk.BooleanVar(
-                value=True
-            )
-
+        for result in pl_results:
+            name = result["file_name"]
+            var = tk.BooleanVar(value=True)
             self.pl_file_vars[name] = var
 
             check = tk.Checkbutton(
@@ -1330,14 +1590,50 @@ class OMDLDataAnalyzer:
                 activebackground="#F5F5F5",
                 command=self.update_pl_visible_datasets
             )
-            check.pack(
-                anchor="w"
-            )
-       
+            check.pack(anchor="w")
 
-        self.abs_dark_combo["values"] = choices
-        self.abs_ref_combo["values"] = choices
-        self.abs_sample_combo["values"] = choices
+        # --------------------------------------
+        # Absorption calculation choices
+        # --------------------------------------
+        abs_choices = [
+            result["file_name"]
+            for result in filtered
+            if get_csv_type(result) in {"Absorption", "Dark", "Laser"}
+        ]
+        self.abs_dark_combo["values"] = abs_choices
+        self.abs_ref_combo["values"] = abs_choices
+        self.abs_sample_combo["values"] = abs_choices
+
+        # --------------------------------------
+        # VSL / SES / Stability / MotorScan
+        # --------------------------------------
+        for widget in self.other_file_check_frame.winfo_children():
+            widget.destroy()
+
+        self.other_file_vars = {}
+        selected_type = self.other_type_var.get() if hasattr(self,"other_type_var") else "All"
+
+        for result in filtered:
+            file_type = get_csv_type(result)
+            if file_type not in {"VSL", "SES", "Stability", "MotorScan"}:
+                continue
+            if selected_type != "All" and file_type != selected_type:
+                continue
+
+            name = result["file_name"]
+            var = tk.BooleanVar(value=True)
+            self.other_file_vars[name] = var
+
+            check = tk.Checkbutton(
+                self.other_file_check_frame,
+                text=f"[{file_type}] {name}",
+                variable=var,
+                bg="#F5F5F5",
+                activebackground="#F5F5F5",
+                anchor="w",
+                command=self.update_other_plot
+            )
+            check.pack(anchor="w")
 
     # =========================================
     # 파일 검색
@@ -2079,11 +2375,27 @@ class OMDLDataAnalyzer:
             fill=tk.Y
         )
 
+        pl_select_buttons=tk.Frame(self.pl_tab,bg="#F5F5F5")
+        pl_select_buttons.pack(fill=tk.X,padx=10,pady=(0,5))
+        tk.Button(pl_select_buttons,text="PL 전체",command=lambda:self.select_all_checkboxes(self.pl_file_vars,self.update_pl_visible_datasets)).pack(side=tk.LEFT,padx=2)
+        tk.Button(pl_select_buttons,text="PL 해제",command=lambda:self.select_none_checkboxes(self.pl_file_vars,self.update_pl_visible_datasets)).pack(side=tk.LEFT,padx=2)
+        tk.Button(pl_select_buttons,text="같은 조건 Overlay",command=self.select_matching_pl_files).pack(side=tk.LEFT,padx=8)
+
         #
   
         # --------------------------------------
         # Plot view mode
         # --------------------------------------
+
+        control = tk.Frame(
+            self.pl_tab,
+            bg="#F5F5F5"
+        )
+        control.pack(
+            fill=tk.X,
+            padx=10,
+            pady=(0, 6)
+        )
 
         tk.Label(
             control,
@@ -2412,6 +2724,15 @@ class OMDLDataAnalyzer:
     # PL 그래프 표시
     # =========================================
 
+    def select_matching_pl_files(self):
+        reference=next((name for name,var in self.pl_file_vars.items() if var.get()),None)
+        if reference is None:
+            messagebox.showwarning("PL / ASE","PL / ASE 파일을 하나 이상 선택하세요.")
+            return
+        matches=set(self.get_matching_condition_results(reference,{"PL_ASE"}))
+        for name,var in self.pl_file_vars.items(): var.set(name in matches)
+        self.update_pl_visible_datasets()
+
     def update_pl_plot(self):
 
         if not self.pl_datasets:
@@ -2589,408 +2910,306 @@ class OMDLDataAnalyzer:
 # PL 표시 dataset 갱신
 # =========================================
 
-def update_pl_visible_datasets(self):
+    def update_pl_visible_datasets(self):
 
-    if not self.pl_all_datasets:
-        return
+        if not self.pl_all_datasets:
+            return
 
-    # --------------------------------------
-    # 체크된 파일 이름
-    # --------------------------------------
+        # --------------------------------------
+        # 체크된 파일 이름
+        # --------------------------------------
 
-    selected_names = {
-        name
-        for name, var in self.pl_file_vars.items()
-        if var.get()
-    }
-
-    # --------------------------------------
-    # 실제 표시할 dataset 구성
-    # --------------------------------------
-
-    self.pl_datasets = [
-        dataset
-        for dataset in self.pl_all_datasets
-        if dataset["name"] in selected_names
-    ]
-
-    # --------------------------------------
-    # 아무것도 선택되지 않은 경우
-    # --------------------------------------
-
-    if not self.pl_datasets:
-
-        self.pl_ax.clear()
-
-        self.pl_canvas.draw_idle()
-
-        return
-
-    # --------------------------------------
-    # 현재 선택 dataset 확인
-    # --------------------------------------
-
-    if self.pl_selected_dataset is None:
-
-        self.pl_selected_dataset = 0
-
-    else:
-
-        # 기존 index가 새 목록 범위를 벗어난 경우
-        if (
-            self.pl_selected_dataset
-            >= len(self.pl_datasets)
-        ):
-
-            self.pl_selected_dataset = 0
-
-    # --------------------------------------
-    # 선택된 dataset 업데이트
-    # --------------------------------------
-
-    selected_dataset = self.pl_datasets[
-        self.pl_selected_dataset
-    ]
-
-    self.pl_wavelength = (
-        selected_dataset["wavelength"]
-    )
-
-    self.pl_intensity = (
-        selected_dataset["intensity"]
-    )
-
-    # --------------------------------------
-    # 그래프 갱신
-    # --------------------------------------
-
-    self.update_pl_plot()
-    # =========================================
-    # PL 분석
-    # =========================================
-    def run_pl_analysis(self):
-
-        # 선택된 파일 가져오기
-        selected_names = [
+        selected_names = {
             name
             for name, var in self.pl_file_vars.items()
             if var.get()
+        }
+
+        # --------------------------------------
+        # 실제 표시할 dataset 구성
+        # --------------------------------------
+
+        self.pl_datasets = [
+            dataset
+            for dataset in self.pl_all_datasets
+            if dataset["name"] in selected_names
         ]
 
-        if not selected_names:
+        # --------------------------------------
+        # 아무것도 선택되지 않은 경우
+        # --------------------------------------
 
-            messagebox.showwarning(
-                "PL / ASE 분석",
-                "PL / ASE CSV를 하나 이상 선택하세요."
-            )
-
-            return
-        
-        #기존 dataset 초기화
-        self.pl_all_datasets = []
-
-        #선택된 CSV를 하나씩 읽기
-        for name in selected_names:
-
-            result = self.find_result_by_name(
-                name
-            )
-
-            if result is None:
-                continue
-
-            wavelength, intensity = get_pl_ase_data(
-                result
-            )
-
-            dataset = {
-                "name": name,
-                "result": result,
-                "wavelength": wavelength,
-                "intensity": intensity
-            }
-
-            self.pl_all_datasets.append(
-                dataset
-            )
         if not self.pl_datasets:
-            messagebox.showwarning(
-                "PL / ASE 분석",
-                "선택한 파일에서 PL / ASE 데이터를 읽지 못했습니다."
-            )
+
+            self.pl_ax.clear()
+
+            self.pl_canvas.draw_idle()
+
             return
+
+        # --------------------------------------
+        # 현재 선택 dataset 확인
+        # --------------------------------------
+
+        if self.pl_selected_dataset is None:
+
+            self.pl_selected_dataset = 0
+
+        else:
+
+            # 기존 index가 새 목록 범위를 벗어난 경우
+            if (
+                self.pl_selected_dataset
+                >= len(self.pl_datasets)
+            ):
+
+                self.pl_selected_dataset = 0
+
+        # --------------------------------------
+        # 선택된 dataset 업데이트
+        # --------------------------------------
+
+        selected_dataset = self.pl_datasets[
+            self.pl_selected_dataset
+        ]
+
+        self.pl_wavelength = (
+            selected_dataset["wavelength"]
+        )
+
+        self.pl_intensity = (
+            selected_dataset["intensity"]
+        )
+
+        # --------------------------------------
+        # 그래프 갱신
+        # --------------------------------------
+
+        self.update_pl_plot()
+        # =========================================
+        # PL 분석
+        # =========================================
+    def run_pl_analysis(self):
+        selected_names=[name for name,var in self.pl_file_vars.items() if var.get()]
+        if not selected_names:
+            messagebox.showwarning("PL / ASE 분석","PL / ASE CSV를 하나 이상 선택하세요.")
+            return
+
+        self.pl_all_datasets=[]
+        for name in selected_names:
+            result=self.find_result_by_name(name)
+            if result is None: continue
+            try:
+                wavelength,intensity=get_pl_ase_data(result)
+            except Exception:
+                continue
+            self.pl_all_datasets.append({"name":name,"result":result,"wavelength":wavelength,"intensity":intensity})
 
         self.pl_selected_dataset = 0
-        first_dataset = self.pl_datasets[0]
-        self.pl_wavelength = first_dataset["wavelength"]
-        self.pl_intensity = first_dataset["intensity"]
+        self.pl_selected_dataset_name = None
+        self.pl_selected_index = None
+        self.pl_selected_fwhm = None
+        self.update_pl_visible_datasets()
+        if not self.pl_datasets:
+            messagebox.showwarning("PL / ASE 분석","선택한 파일에서 PL / ASE 데이터를 읽지 못했습니다.")
+            return
 
-       
-        # Plot
-        self.update_pl_plot()
+        self.pl_selected_dataset=0
+        first=self.pl_datasets[0]
+        self.pl_selected_dataset_name=first["name"]
+        self.pl_wavelength=first["wavelength"]
+        self.pl_intensity=first["intensity"]
 
-        # Basic result values for the first selected dataset
-        peak = calculate_peak_intensity(self.pl_intensity)
-        peak_wavelength = calculate_peak_wavelength(self.pl_wavelength, self.pl_intensity)
-        integrated = calculate_integrated_intensity(self.pl_intensity)
-        fwhm = calculate_spectral_fwhm(self.pl_wavelength, self.pl_intensity)
-        power = get_pl_ase_power(first_dataset["result"])
-
-        pulse_energy = None
-        density = None
-
-        try:
-            rep = float(self.pl_rep_entry.get())
-        except ValueError:
-            rep = None
-
-        if power is not None and rep is not None and rep > 0:
-            pulse_energy = (power / rep) * 1000.0
-
+        peak=calculate_peak_intensity(self.pl_intensity)
+        peak_wavelength=calculate_peak_wavelength(self.pl_wavelength,self.pl_intensity)
+        integrated=calculate_integrated_intensity(self.pl_intensity)
+        fwhm=calculate_spectral_fwhm(self.pl_wavelength,self.pl_intensity)
+        power=get_pl_ase_power(first["result"])
+        pulse_energy=None; density=None
+        try: rep=float(self.pl_rep_entry.get())
+        except (ValueError,AttributeError): rep=None
+        if power is not None and rep is not None and rep>0:
+            pulse_energy=(power/rep)*1000.0
             if self.beam_result is not None:
-                area_key = {
-                    "1/e² Area (center)": "e2_area_center",
-                    "1/e² Area (marginal)": "e2_area_marginal",
-                    "FWHM Area (center)": "fwhm_area_center",
-                    "FWHM Area (marginal)": "fwhm_area_marginal",
-                    "Effective Area": "effective_area"
+                area_key={
+                    "1/e² Area (center)":"e2_area_center",
+                    "1/e² Area (marginal)":"e2_area_marginal",
+                    "FWHM Area (center)":"fwhm_area_center",
+                    "FWHM Area (marginal)":"fwhm_area_marginal",
+                    "Effective Area":"effective_area"
                 }.get(self.pl_area_combo.get())
-
                 if area_key:
-                    area_um2 = self.beam_result.get(area_key)
+                    area_um2=self.beam_result.get(area_key)
                     if area_um2 is not None:
-                        density = calculate_energy_density(
-                            power, rep, area_um2 / 1e6
-                        )
+                        density=calculate_energy_density(power,rep,area_um2/1e6)
 
         self.update_pl_result_labels({
-            "Selected dataset": first_dataset["name"],
-            "Peak intensity": peak,
-            "Peak wavelength": peak_wavelength,
-            "Integrated": integrated,
-            "FWHM": fwhm,
-            "Power": power,
-            "Pulse energy": pulse_energy,
-            "Energy density": density,
-            "Selected peak": peak_wavelength
+            "Selected dataset":first["name"],"Peak intensity":peak,
+            "Peak wavelength":peak_wavelength,"Integrated":integrated,
+            "FWHM":fwhm,"Power":power,"Pulse energy":pulse_energy,
+            "Energy density":density,"Selected peak":peak_wavelength
         })
 
-    # =========================================
-# PL peak 선택
-# =========================================
+    def select_pl_peak(self,event):
+        if (event.inaxes!=self.pl_ax or not self.pl_datasets or event.xdata is None or event.ydata is None):
+            return
+        best_dataset_index=None; best_point_index=None; best_distance=None
+        x_scale=max(np.ptp(d["wavelength"]) or 1.0 for d in self.pl_datasets)
+        y_scale=max(np.ptp(d["intensity"]) or 1.0 for d in self.pl_datasets)
+        for dataset_index,dataset in enumerate(self.pl_datasets):
+            wavelength=dataset["wavelength"]; intensity=dataset["intensity"]
+            point_index=int(np.argmin(np.abs(wavelength-event.xdata)))
+            dx=(wavelength[point_index]-event.xdata)/x_scale
+            dy=(intensity[point_index]-event.ydata)/y_scale
+            distance=float(np.hypot(dx,dy))
+            if best_distance is None or distance<best_distance:
+                best_distance=distance; best_dataset_index=dataset_index; best_point_index=point_index
+        if best_dataset_index is None: return
+        selected_dataset=self.pl_datasets[best_dataset_index]
+        self.pl_selected_dataset=best_dataset_index
+        self.pl_selected_dataset_name=selected_dataset["name"]
+        self.pl_selected_index=best_point_index
+        self.pl_wavelength=selected_dataset["wavelength"]
+        self.pl_intensity=selected_dataset["intensity"]
+        self.update_pl_plot()
+        self.update_pl_selected_peak()
 
-def select_pl_peak(self, event):
+    def update_pl_selected_peak(self):
 
-    if (
-        event.inaxes != self.pl_ax
-        or not self.pl_datasets
-        or event.xdata is None
-        or event.ydata is None
-    ):
-        return
+        if (
+            self.pl_selected_dataset_name is None
+            or not self.pl_datasets
+        ):
+            return
 
-    # --------------------------------------
-    # 클릭한 위치에서 가장 가까운 curve 찾기
-    # --------------------------------------
+        dataset = None
 
-    best_dataset_index = None
-    best_point_index = None
-    best_distance = None
+        for item in self.pl_datasets:
+            if item["name"] == self.pl_selected_dataset_name:
+                dataset = item
+                break
 
-    for dataset_index, dataset in enumerate(
-        self.pl_datasets
-    ):
+        if dataset is None:
+            return
 
         wavelength = dataset["wavelength"]
         intensity = dataset["intensity"]
 
-        point_index = int(
-            np.argmin(
-                np.abs(
-                    wavelength - event.xdata
+        self.pl_wavelength = wavelength
+        self.pl_intensity = intensity
+
+        x = wavelength[self.pl_selected_index]
+        y = intensity[self.pl_selected_index]
+
+        self.pl_selected_point.set_data([x], [y])
+
+        self.pl_selected_point.set_visible(True)
+
+        self.pl_selected_peak_line.set_xdata([x, x])
+        self.pl_selected_peak_line.set_visible(True)
+
+        self.pl_selected_label.xy = (x, y)
+        self.pl_selected_label.set_text(
+            f"λ = {x:.3f} nm\nI = {y:.5g}"
+        )
+        self.pl_selected_label.set_visible(True)
+
+        # ------------------------------------
+        # FWHM
+        # ------------------------------------
+        fwhm_data = self.calculate_selected_peak_fwhm()
+
+        if fwhm_data is not None:
+            left_x = fwhm_data["left"]
+            right_x = fwhm_data["right"]
+            half_y = fwhm_data["half"]
+
+            self.pl_fwhm_left_line.set_xdata([left_x, left_x])
+            self.pl_fwhm_right_line.set_xdata([right_x, right_x])
+            self.pl_fwhm_half_line.set_ydata([half_y, half_y])
+
+            self.pl_fwhm_left_line.set_visible(True)
+            self.pl_fwhm_right_line.set_visible(True)
+            self.pl_fwhm_half_line.set_visible(True)
+
+            self.pl_selected_fwhm = right_x - left_x
+
+        else:
+            self.pl_fwhm_left_line.set_visible(False)
+            self.pl_fwhm_right_line.set_visible(False)
+            self.pl_fwhm_half_line.set_visible(False)
+
+            self.pl_selected_fwhm = None
+
+        # ------------------------------------
+        # Selected dataset analysis
+        # ------------------------------------
+        peak = calculate_peak_intensity(intensity)
+        peak_wavelength = calculate_peak_wavelength(
+            wavelength,
+            intensity
+        )
+        integrated = calculate_integrated_intensity(intensity)
+        power = get_pl_ase_power(dataset["result"])
+
+        # ------------------------------------
+        # Result labels
+        # ------------------------------------
+        if hasattr(self, "pl_result_labels"):
+
+            self.pl_result_labels["Selected dataset"].config(
+                text=dataset["name"]
+            )
+
+            self.pl_result_labels["Peak intensity"].config(
+                text=(
+                    f"{peak:.5g}"
+                    if peak is not None
+                    else "—"
                 )
             )
-        )
 
-        x = wavelength[point_index]
-        y = intensity[point_index]
-
-        dx = x - event.xdata
-        dy = y - event.ydata
-
-        distance = np.sqrt(
-            dx ** 2 + dy ** 2
-        )
-
-        if (
-            best_distance is None
-            or distance < best_distance
-        ):
-
-            best_distance = distance
-            best_dataset_index = dataset_index
-            best_point_index = point_index
-
-    if best_dataset_index is None:
-        return
-
-    # --------------------------------------
-    # 선택된 dataset
-    # --------------------------------------
-
-    self.pl_selected_dataset_name = selected_dataset["name"]
-    self.pl_selected_index = best_point_index
-
-    self.pl_wavelength = selected_dataset["wavelength"]
-    self.pl_intensity = selected_dataset["intensity"]
-
-    self.update_pl_plot()
-
-    # --------------------------------------
-    # 선택된 peak 업데이트
-    # --------------------------------------
-
-    self.update_pl_selected_peak()
-
-    # =========================================
-    # Selected PL peak 업데이트
-    # =========================================
-def update_pl_selected_peak(self):
-
-    if (
-        self.pl_selected_dataset_name is None
-        or not self.pl_datasets
-    ):
-        return
-
-    dataset = None
-
-    for item in self.pl_datasets:
-        if item["name"] == self.pl_selected_dataset_name:
-            dataset = item
-            break
-
-    if dataset is None:
-        return
-
-    wavelength = dataset["wavelength"]
-    intensity = dataset["intensity"]
-
-    self.pl_wavelength = wavelength
-    self.pl_intensity = intensity
-
-    x = wavelength[self.pl_selected_index]
-    y = intensity[self.pl_selected_index]
-
-    self.pl_selected_point.set_data([x], [y])
-
-    self.pl_selected_point.set_visible(True)
-
-    self.pl_selected_peak_line.set_xdata([x, x])
-    self.pl_selected_peak_line.set_visible(True)
-
-    self.pl_selected_label.xy = (x, y)
-    self.pl_selected_label.set_text(
-        f"λ = {x:.3f} nm\nI = {y:.5g}"
-    )
-    self.pl_selected_label.set_visible(True)
-
-    # ------------------------------------
-    # FWHM
-    # ------------------------------------
-    fwhm_data = self.calculate_selected_peak_fwhm()
-
-    if fwhm_data is not None:
-        left_x = fwhm_data["left"]
-        right_x = fwhm_data["right"]
-        half_y = fwhm_data["half"]
-
-        self.pl_fwhm_left_line.set_xdata([left_x, left_x])
-        self.pl_fwhm_right_line.set_xdata([right_x, right_x])
-        self.pl_fwhm_half_line.set_ydata([half_y, half_y])
-
-        self.pl_fwhm_left_line.set_visible(True)
-        self.pl_fwhm_right_line.set_visible(True)
-        self.pl_fwhm_half_line.set_visible(True)
-
-        self.pl_selected_fwhm = right_x - left_x
-
-    else:
-        self.pl_fwhm_left_line.set_visible(False)
-        self.pl_fwhm_right_line.set_visible(False)
-        self.pl_fwhm_half_line.set_visible(False)
-
-        self.pl_selected_fwhm = None
-
-    # ------------------------------------
-    # Selected dataset analysis
-    # ------------------------------------
-    peak = calculate_peak_intensity(intensity)
-    peak_wavelength = calculate_peak_wavelength(
-        wavelength,
-        intensity
-    )
-    integrated = calculate_integrated_intensity(intensity)
-    power = get_pl_ase_power(dataset["result"])
-
-    # ------------------------------------
-    # Result labels
-    # ------------------------------------
-    if hasattr(self, "pl_result_labels"):
-
-        self.pl_result_labels["Selected dataset"].config(
-            text=dataset["name"]
-        )
-
-        self.pl_result_labels["Peak intensity"].config(
-            text=(
-                f"{peak:.5g}"
-                if peak is not None
-                else "—"
+            self.pl_result_labels["Peak wavelength"].config(
+                text=(
+                    f"{peak_wavelength:.5g} nm"
+                    if peak_wavelength is not None
+                    else "—"
+                )
             )
-        )
 
-        self.pl_result_labels["Peak wavelength"].config(
-            text=(
-                f"{peak_wavelength:.5g} nm"
-                if peak_wavelength is not None
-                else "—"
+            self.pl_result_labels["Integrated"].config(
+                text=(
+                    f"{integrated:.5g}"
+                    if integrated is not None
+                    else "—"
+                )
             )
-        )
 
-        self.pl_result_labels["Integrated"].config(
-            text=(
-                f"{integrated:.5g}"
-                if integrated is not None
-                else "—"
+            self.pl_result_labels["Power"].config(
+                text=(
+                    f"{power:.5g} mW"
+                    if power is not None
+                    else "—"
+                )
             )
-        )
 
-        self.pl_result_labels["Power"].config(
-            text=(
-                f"{power:.5g} mW"
-                if power is not None
-                else "—"
+            self.pl_result_labels["Selected peak"].config(
+                text=f"{x:.5g} nm"
             )
-        )
 
-        self.pl_result_labels["Selected peak"].config(
-            text=f"{x:.5g} nm"
-        )
-
-        self.pl_result_labels["FWHM"].config(
-            text=(
-                f"{self.pl_selected_fwhm:.5g} nm"
-                if self.pl_selected_fwhm is not None
-                else "—"
+            self.pl_result_labels["FWHM"].config(
+                text=(
+                    f"{self.pl_selected_fwhm:.5g} nm"
+                    if self.pl_selected_fwhm is not None
+                    else "—"
+                )
             )
-        )
 
-    self.pl_canvas.draw_idle()
+        self.pl_canvas.draw_idle()
         
-    # =========================================
-    # 선택된 Peak의 FWHM
-    # =========================================
+        # =========================================
+        # 선택된 Peak의 FWHM
+        # =========================================
     def calculate_selected_peak_fwhm(self):
 
         if (
@@ -3120,32 +3339,396 @@ def update_pl_selected_peak(self):
 
                 continue
 
+            if key == "Selected dataset":
+                label.config(text=str(value))
+                continue
+
             suffix = {
-                "Peak wavelength":
-                    " nm",
+                "Peak wavelength": " nm",
+                "FWHM": " nm",
+                "Power": " mW",
+                "Pulse energy": " µJ",
+                "Energy density": " J/cm²",
+                "Selected peak": " nm"
+            }.get(key, "")
 
-                "FWHM":
-                    " nm",
+            try:
+                formatted = f"{float(value):.5g}{suffix}"
+            except (TypeError, ValueError):
+                formatted = f"{value}{suffix}"
 
-                "Power":
-                    " mW",
+            label.config(text=formatted)
 
-                "Pulse energy":
-                    " µJ",
+    # =========================================
+    # VSL / SES / Stability / MotorScan TAB
+    # =========================================
+    def build_other_tab(self):
+        control = tk.Frame(
+            self.other_tab,
+            bg="#F5F5F5"
+        )
+        control.pack(
+            fill=tk.X,
+            padx=10,
+            pady=8
+        )
 
-                "Energy density":
-                    " J/cm²",
+        tk.Label(
+            control,
+            text="Standardized scan / time-series CSV",
+            bg="#F5F5F5",
+            font=("맑은 고딕", 9, "bold")
+        ).pack(
+            side=tk.LEFT,
+            padx=(0, 8)
+        )
 
-                "Selected peak":
-                    " nm"
-            }.get(
-                key,
-                ""
+        self.other_plot_mode_var = tk.StringVar(
+            value="Overlay"
+        )
+
+        tk.Radiobutton(
+            control,
+            text="Individual",
+            variable=self.other_plot_mode_var,
+            value="Individual",
+            command=self.update_other_plot,
+            bg="#F5F5F5"
+        ).pack(
+            side=tk.LEFT,
+            padx=3
+        )
+
+        tk.Radiobutton(
+            control,
+            text="Overlay",
+            variable=self.other_plot_mode_var,
+            value="Overlay",
+            command=self.update_other_plot,
+            bg="#F5F5F5"
+        ).pack(
+            side=tk.LEFT,
+            padx=3
+        )
+
+        tk.Button(
+            control,
+            text="Plot",
+            bg="#546E7A",
+            fg="white",
+            relief=tk.FLAT,
+            font=("맑은 고딕", 9, "bold"),
+            command=self.update_other_plot
+        ).pack(side=tk.LEFT,padx=8)
+
+        tk.Label(control,text="Type",bg="#F5F5F5",font=("맑은 고딕",8,"bold")).pack(side=tk.LEFT,padx=(8,2))
+        self.other_type_var=tk.StringVar(value="All")
+        self.other_type_combo=ttk.Combobox(
+            control,textvariable=self.other_type_var,state="readonly",
+            values=["All","VSL","SES","Stability","MotorScan"],width=11
+        )
+        self.other_type_combo.pack(side=tk.LEFT,padx=2)
+        self.other_type_combo.bind("<<ComboboxSelected>>",lambda e:self.refresh_file_choices())
+        tk.Button(control,text="같은 조건 Overlay",command=self.select_matching_other_files).pack(side=tk.LEFT,padx=8)
+
+        body = tk.Frame(
+            self.other_tab,
+            bg="#F5F5F5"
+        )
+        body.pack(
+            fill=tk.BOTH,
+            expand=True,
+            padx=10,
+            pady=(0, 10)
+        )
+
+        file_frame = tk.LabelFrame(
+            body,
+            text=" Files ",
+            width=330,
+            bg="#F5F5F5"
+        )
+        file_frame.pack(
+            side=tk.LEFT,
+            fill=tk.Y
+        )
+        file_frame.pack_propagate(False)
+
+        self.other_file_canvas = tk.Canvas(
+            file_frame,
+            bg="#F5F5F5",
+            highlightthickness=0
+        )
+        self.other_file_canvas.pack(
+            side=tk.LEFT,
+            fill=tk.BOTH,
+            expand=True
+        )
+
+        self.other_file_check_frame = tk.Frame(
+            self.other_file_canvas,
+            bg="#F5F5F5"
+        )
+
+        self.other_file_canvas.create_window(
+            (0, 0),
+            window=self.other_file_check_frame,
+            anchor="nw"
+        )
+
+        self.other_file_check_frame.bind(
+            "<Configure>",
+            lambda e: self.other_file_canvas.configure(
+                scrollregion=self.other_file_canvas.bbox("all")
+            )
+        )
+
+        scrollbar = ttk.Scrollbar(
+            file_frame,
+            orient="vertical",
+            command=self.other_file_canvas.yview
+        )
+        scrollbar.pack(
+            side=tk.RIGHT,
+            fill=tk.Y
+        )
+
+        self.other_file_canvas.configure(
+            yscrollcommand=scrollbar.set
+        )
+
+        plot_frame = tk.LabelFrame(
+            body,
+            text=" Plot ",
+            bg="#F5F5F5"
+        )
+        plot_frame.pack(
+            side=tk.RIGHT,
+            fill=tk.BOTH,
+            expand=True,
+            padx=(10, 0)
+        )
+
+        fig = Figure(
+            figsize=(8, 5),
+            dpi=100
+        )
+
+        self.other_ax = fig.add_subplot(
+            111
+        )
+
+        self.other_ax.set_xlabel(
+            "X"
+        )
+        self.other_ax.set_ylabel(
+            "Y"
+        )
+
+        self.other_canvas = FigureCanvasTkAgg(
+            fig,
+            master=plot_frame
+        )
+
+        self.other_canvas.draw()
+
+        self.other_canvas.get_tk_widget().pack(
+            fill=tk.BOTH,
+            expand=True
+        )
+
+        toolbar = NavigationToolbar2Tk(
+            self.other_canvas,
+            plot_frame,
+            pack_toolbar=False
+        )
+        toolbar.update()
+        toolbar.pack(
+            fill=tk.X
+        )
+
+        self.other_file_label = tk.Label(
+            plot_frame,
+            text="선택된 파일의 metadata / x-y mapping은 자동으로 적용됩니다.",
+            bg="#F5F5F5",
+            fg="#607D8B",
+            font=("Consolas", 8)
+        )
+        self.other_file_label.pack(
+            fill=tk.X,
+            padx=8,
+            pady=3
+        )
+
+    def select_matching_other_files(self):
+        reference=next((name for name,var in self.other_file_vars.items() if var.get()),None)
+        if reference is None:
+            messagebox.showwarning("Scan / Stability","기준 파일을 하나 이상 선택하세요.")
+            return
+        ref_result=self.find_result_by_name(reference)
+        selected_type=self.other_type_var.get()
+        allowed={selected_type} if selected_type!="All" else ({get_csv_type(ref_result)} if ref_result else None)
+        matches=set(self.get_matching_condition_results(reference,allowed))
+        for name,var in self.other_file_vars.items(): var.set(name in matches)
+        self.update_other_plot()
+
+    def get_other_xy(self, result):
+        measurement_type = get_csv_type(result)
+        header = result.get("header", [])
+        rows = result.get("data", [])
+
+        if not rows:
+            return None
+
+        h_lower = [h.strip().lower() for h in header]
+
+        def col_index(*names):
+            targets = {n.lower() for n in names}
+            for i, h in enumerate(h_lower):
+                if h in targets:
+                    return i
+            return None
+
+        if measurement_type == "Stability":
+            xi = col_index(
+                "time_s",
+                "time_seconds"
+            )
+            yi = col_index(
+                "relative_peak_percent"
             )
 
-            label.config(
-                text=f"{value:.5g}{suffix}"
+            if xi is None:
+                xi = 0
+            if yi is None:
+                yi = 2
+
+            xlabel = "Time (s)"
+            ylabel = "Relative Peak (%)"
+
+        elif measurement_type == "VSL":
+            xi = col_index(
+                "length_mm"
             )
+            yi = col_index(
+                "edge_emission_intensity"
+            )
+
+            if xi is None:
+                xi = 0
+            if yi is None:
+                yi = 1
+
+            xlabel = "Stripe Length (mm)"
+            ylabel = "Edge Emission Intensity"
+
+        elif measurement_type == "SES":
+            xi = col_index(
+                "distance_mm"
+            )
+            yi = col_index(
+                "edge_emission_intensity"
+            )
+
+            if xi is None:
+                xi = 0
+            if yi is None:
+                yi = 1
+
+            xlabel = "Distance from Edge (mm)"
+            ylabel = "Edge Emission Intensity"
+
+        elif measurement_type == "MotorScan":
+            xi = col_index(
+                "position_mm"
+            )
+            yi = col_index(
+                "peak_intensity_a.u.",
+                "peak_intensity"
+            )
+
+            if xi is None:
+                xi = 0
+            if yi is None:
+                yi = 3
+
+            xlabel = "Motor Position (mm)"
+            ylabel = "Peak Intensity"
+
+        else:
+            xi = 0
+            yi = 1
+            xlabel = header[xi] if len(header) > xi else "X"
+            ylabel = header[yi] if len(header) > yi else "Y"
+
+        x = []
+        y = []
+
+        for row in rows:
+            try:
+                if max(xi, yi) >= len(row):
+                    continue
+
+                xv = float(row[xi])
+                yv = float(row[yi])
+
+                if np.isfinite(xv) and np.isfinite(yv):
+                    x.append(xv)
+                    y.append(yv)
+            except Exception:
+                continue
+
+        if len(x) < 2:
+            return None
+
+        return (
+            np.asarray(x, dtype=float),
+            np.asarray(y, dtype=float),
+            xlabel,
+            ylabel
+        )
+
+    def update_other_plot(self):
+        if self.other_ax is None: return
+        self.other_ax.clear()
+        selected=[name for name,var in self.other_file_vars.items() if var.get()]
+        if not selected:
+            self.other_ax.set_title("No selected scan / time-series file")
+            self.other_canvas.draw_idle(); return
+
+        datasets=[]
+        for name in selected:
+            result=self.find_result_by_name(name)
+            if result is None: continue
+            xy=self.get_other_xy(result)
+            if xy is not None: datasets.append((name,result,xy))
+        if not datasets:
+            self.other_ax.set_title("No plottable numeric data")
+            self.other_canvas.draw_idle(); return
+
+        groups={}
+        for item in datasets:
+            groups.setdefault((item[2][2],item[2][3]),[]).append(item)
+        group=max(groups.values(),key=len)
+        if self.other_plot_mode_var.get()=="Individual": group=group[:1]
+
+        xlabel,ylabel=group[0][2][2],group[0][2][3]
+        for name,_,(x,y,_,_) in group:
+            self.other_ax.plot(x,y,linewidth=1.4,label=name)
+        self.other_ax.set_xlabel(xlabel); self.other_ax.set_ylabel(ylabel)
+        self.other_ax.grid(True,alpha=0.2)
+        title=" / ".join(sorted({get_csv_type(r) for _,r,_ in group}))
+        if len(groups)>1: title += " [axis-compatible group only]"
+        self.other_ax.set_title(title)
+        if len(group)<=12: self.other_ax.legend(fontsize=7)
+
+        md=self.get_dataset_metadata(group[0][1])
+        self.other_file_label.config(text=(
+            f"Group: SampleID={md.get('SampleID','—')} | Material={md.get('Material','—')} | "
+            f"Amount={md.get('Amount','—')} | Geometry={md.get('Geometry','—')} | "
+            f"Condition={md.get('Condition','—')} | Files={len(group)}"
+        ))
+        self.other_canvas.draw_idle()
 
     # =========================================
     # Absorption TAB
@@ -3239,6 +3822,13 @@ def update_pl_selected_peak(self):
             side=tk.LEFT,
             padx=8
         )
+
+        self.abs_overlay_mode_var = tk.StringVar(value="Overlay")
+        tk.Button(
+            control,
+            text="Saved Absorbance Overlay",
+            command=self.update_absorbance_overlay
+        ).pack(side=tk.LEFT, padx=4)
 
         # --------------------------------------
         # Graph controls
@@ -3726,12 +4316,67 @@ def update_pl_selected_peak(self):
                     text=f"{value:.5g}{suffix}"
                 )
 
+    def get_absorbance_xy(self, result):
+        header=[h.strip().lower() for h in result.get("header",[])]
+        rows=result.get("data",[])
+        if not rows: return None
+
+        def find(names):
+            for i,h in enumerate(header):
+                if h in names: return i
+            return None
+
+        xi=find({"wavelength_nm","wavelength(nm)"})
+        yi=find({"absorbance"})
+        if xi is None or yi is None: return None
+
+        x=[]; y=[]
+        for row in rows:
+            try:
+                if max(xi,yi)>=len(row): continue
+                xv=float(row[xi]); yv=float(row[yi])
+                if np.isfinite(xv) and np.isfinite(yv):
+                    x.append(xv); y.append(yv)
+            except Exception:
+                continue
+        if len(x)<2: return None
+        return np.asarray(x,dtype=float), np.asarray(y,dtype=float)
+
+    def update_absorbance_overlay(self):
+        if self.abs_ax is None: return
+        self.abs_ax.clear()
+        datasets=[]
+        for result in self.filtered_csv_files:
+            xy=self.get_absorbance_xy(result)
+            if xy is None: continue
+            datasets.append((result["file_name"],xy))
+
+        if not datasets:
+            self.abs_ax.set_title("No saved Absorbance CSV in current filter")
+            self.abs_ax.set_xlabel("Wavelength (nm)")
+            self.abs_ax.set_ylabel("Absorbance")
+            self.abs_canvas.draw_idle()
+            return
+
+        for name,(x,y) in datasets:
+            self.abs_ax.plot(x,y,linewidth=1.3,label=name)
+        self.abs_ax.set_title(f"Saved Absorbance Overlay ({len(datasets)} files)")
+        self.abs_ax.set_xlabel("Wavelength (nm)")
+        self.abs_ax.set_ylabel("Absorbance")
+        self.abs_ax.grid(True,alpha=0.2)
+        if len(datasets)<=12:
+            self.abs_ax.legend(fontsize=7)
+        self.abs_canvas.draw_idle()
+
     # =========================================
     # 전체 초기화
     # =========================================
     def clear_files(self):
 
         self.csv_files.clear()
+        self.filtered_csv_files.clear()
+        self.displayed_files.clear()
+        for var in self.filter_vars.values(): var.set("All")
 
         self.file_listbox.delete(
             0,
@@ -3793,6 +4438,10 @@ def update_pl_selected_peak(self):
         self.update_abs_result_labels(
             None
         )
+
+        if self.abs_overlay_mode_var is not None:
+            self.abs_ax.set_title("")
+            self.abs_canvas.draw_idle()
 
 
 #===========================================

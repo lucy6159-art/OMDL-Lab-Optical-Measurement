@@ -2,6 +2,7 @@ import ctypes, os, time, json, tkinter as tk, threading
 from tkinter import messagebox, filedialog, ttk
 from pathlib import Path
 import numpy as np
+from omdl_csv_utils import prompt_metadata, build_filename, write_metadata
 import serial
 from serial.tools import list_ports
 
@@ -1571,38 +1572,46 @@ class PLAseAcquisitionVI:
 
     def save_motor_scan_csv(self):
         if not self.motor_results:
-            messagebox.showwarning(
-                "데이터 없음",
-                "저장할 Motor Scan 데이터가 없습니다."
-            )
+            messagebox.showwarning("데이터 없음", "저장할 Motor Scan 데이터가 없습니다.")
             return
 
-        p = filedialog.asksaveasfilename(
-            initialfile="Motor_Scan_PL_ASE.csv",
-            defaultextension=".csv",
-            filetypes=[
-                ("CSV files", "*.csv")
-            ]
+        metadata = prompt_metadata(
+            self.window,
+            "MotorScan",
+            defaults={"Geometry": "Surface", "Condition": "MotorScan"},
+            geometry_options=["Surface", "Edge"],
         )
+        if metadata is None:
+            return
 
+        metadata["Condition"] = metadata.get("Condition") or "MotorScan"
+
+        p = filedialog.asksaveasfilename(
+            initialfile=build_filename(metadata),
+            defaultextension=".csv",
+            filetypes=[("CSV files", "*.csv")]
+        )
         if not p:
             return
 
         try:
-            with open(
-                p,
-                "w",
-                encoding="utf-8-sig",
-                newline=""
-            ) as f:
-                f.write(
-                    "# OMDL PL / ASE Motor Scan\n"
+            with open(p, "w", encoding="utf-8-sig", newline="") as f:
+                write_metadata(
+                    f,
+                    metadata,
+                    {
+                        "DataRole": "MotorScan",
+                        "MotorController": self.MOTOR_CONTROLLER_MODEL,
+                        "MotorSerial": self.MOTOR_SERIAL_EXPECTED,
+                        "MotorChannel": self.MOTOR_CHANNEL,
+                        "StepsPerMM": self.MOTOR_STEPS_PER_MM,
+                        "PointCount": len(self.motor_results),
+                    }
                 )
+
                 f.write(
-                    f"# Motor positions = {len(self.motor_results)}\n"
-                )
-                f.write(
-                    "Position_mm,Time_sec,Power_mW,Peak_Intensity_a.u.,Integrated_Intensity,Wavelength_nm,Intensity_Count\n"
+                    "Position_mm,Time_sec,Power_mW,Peak_Intensity_a.u.,Integrated_Intensity,Wavelength_nm,Intensity_Count"
+                    + os.linesep
                 )
 
                 for result in self.motor_results:
@@ -1623,12 +1632,13 @@ class PLAseAcquisitionVI:
                             f"{result['peak']:.6f},"
                             f"{result['integrated']:.6f},"
                             f"{wavelength:.8f},"
-                            f"{intensity:.6f}\\n"
+                            f"{intensity:.6f}"
+                            + os.linesep
                         )
 
             messagebox.showinfo(
                 "저장 완료",
-                f"Motor Scan CSV 저장 완료.\\n{p}"
+                f"Motor Scan CSV 저장 완료: {p}"
             )
 
         except Exception as e:
@@ -1636,6 +1646,7 @@ class PLAseAcquisitionVI:
                 "저장 오류",
                 str(e)
             )
+
 
     def initialize_all_hardware(self):
         self.set_status('장비 연결 확인 중...'); self.connect_ccd(); self.connect_shamrock(); self.connect_shutter(); self.connect_powermeter()
@@ -1890,15 +1901,68 @@ class PLAseAcquisitionVI:
         self.canvas.delete('all'); W=max(self.canvas.winfo_width(),700); H=max(self.canvas.winfo_height(),500); pl,pr,pt,pb=70,25,35,55; self.canvas.create_line(pl,pt,pl,H-pb,fill='#666'); self.canvas.create_line(pl,H-pb,W-pr,H-pb,fill='#666'); self.canvas.create_text(W/2,H/2,text='WAITING FOR SC10 OPEN / ANDOR ACQUISITION',fill='#475569',font=('Consolas',12,'bold')); self.canvas.create_text(22,H/2,text='Intensity (a.u.)',fill='white',angle=90,font=('맑은 고딕',10,'bold')); self.canvas.create_text(W/2,H-17,text='Wavelength (nm)',fill='white',font=('맑은 고딕',10,'bold'))
 
     def save_capture_csv(self):
-        if self.captured_spectrum is None:messagebox.showwarning('데이터 없음','먼저 CAPTURE CURRENT를 눌러 주세요.'); return
-        p=filedialog.asksaveasfilename(initialfile='PL_ASE_Captured.csv',defaultextension='.csv',filetypes=[('CSV files','*.csv')]);
-        if not p:return
+        if self.captured_spectrum is None:
+            messagebox.showwarning("데이터 없음", "먼저 CAPTURE CURRENT를 눌러 주세요.")
+            return
+
+        peak_wl = ""
+        if self.captured_wavelength is not None and len(self.captured_wavelength):
+            peak_wl = f"{float(self.captured_wavelength[np.argmax(self.captured_spectrum)]):.0f}nm"
+
+        metadata = prompt_metadata(
+            self.window,
+            "PL_ASE",
+            defaults={"Geometry": "Surface", "Condition": peak_wl or "Spectrum"},
+            geometry_options=["Surface", "Edge"],
+        )
+        if metadata is None:
+            return
+
+        metadata["Condition"] = metadata.get("Condition") or peak_wl or "Spectrum"
+
+        p = filedialog.asksaveasfilename(
+            initialfile=build_filename(metadata),
+            defaultextension=".csv",
+            filetypes=[("CSV files", "*.csv")]
+        )
+        if not p:
+            return
+
         try:
-            with open(p,'w',encoding='utf-8-sig') as f:
-                f.write('# OMDL PL / ASE Acquisition\n'); f.write(f'# Power_mW,{self.captured_power_mw}\n'); f.write(f'# Pulse_energy_uJ,{self.pulse_energy_uj}\n'); f.write(f'# Beam_area_mm2,{self.beam_area_mm2}\n'); f.write(f'# Energy_density_J_cm2,{self.captured_density}\n'); f.write('Wavelength_nm,Intensity_Count\n');
-                for x,y in zip(self.captured_wavelength,self.captured_spectrum):f.write(f'{x:.8f},{y:.6f}\n')
-            messagebox.showinfo('저장 완료','Captured PL/ASE 스펙트럼을 CSV로 저장했습니다.')
-        except Exception as e:messagebox.showerror('저장 오류',str(e))
+            with open(p, "w", encoding="utf-8-sig", newline="") as f:
+                write_metadata(
+                    f,
+                    metadata,
+                    {
+                        "DataRole": "Spectrum",
+                        "Power_mW": self.captured_power_mw,
+                        "PulseEnergy_uJ": self.pulse_energy_uj,
+                        "BeamArea_mm2": self.beam_area_mm2,
+                        "EnergyDensity_J_cm2": self.captured_density,
+                        "RepRate_Hz": self.rep_entry.get(),
+                        "PeakIntensity": float(np.max(self.captured_spectrum)),
+                        "IntegratedIntensity": float(np.sum(self.captured_spectrum)),
+                        "WavelengthMin_nm": float(np.min(self.captured_wavelength)),
+                        "WavelengthMax_nm": float(np.max(self.captured_wavelength)),
+                    }
+                )
+
+                f.write("Wavelength_nm,Intensity_Count" + os.linesep)
+
+                for x, y in zip(self.captured_wavelength, self.captured_spectrum):
+                    f.write(f"{x:.8f},{y:.6f}" + os.linesep)
+
+            messagebox.showinfo(
+                "저장 완료",
+                f"표준 PL/ASE CSV 저장 완료: {p}"
+            )
+
+        except Exception as e:
+            messagebox.showerror(
+                "저장 오류",
+                str(e)
+            )
+
 
     def on_closing(self):
         self.is_live=False
