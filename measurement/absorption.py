@@ -1,3 +1,9 @@
+import sys
+from pathlib import Path as _Path
+_PROJECT_ROOT = _Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 import os
 import csv
 import time
@@ -6,7 +12,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, filedialog
 import numpy as np
-from omdl_csv_utils import prompt_metadata, build_filename, write_metadata
+from common.omdl_csv_utils import prompt_metadata, build_filename, write_metadata
 
 
 class AbsorptionMeasurementVI:
@@ -596,9 +602,7 @@ class AbsorptionMeasurementVI:
     def connect_spectrometer(self):
         self.set_status("Andor CCD + Kymera 연결 중...", "#1565C0")
 
-        current_dir = os.path.dirname(
-            os.path.abspath(__file__)
-        )
+        current_dir = str(_PROJECT_ROOT)
 
         candidate_dirs = [
             r"C:\Program Files\Andor SOLIS",

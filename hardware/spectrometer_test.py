@@ -4,7 +4,7 @@ import ctypes
 from ctypes import c_int, byref, create_string_buffer
 
 # 1. 경로 설정
-current_dir = os.path.dirname(os.path.abspath(__file__))
+current_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 andor_driver_path = r"C:\Program Files\Andor SOLIS"
 
 try:

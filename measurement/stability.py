@@ -1,10 +1,16 @@
+import sys
+from pathlib import Path as _Path
+_PROJECT_ROOT = _Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 import ctypes
 import os
 import time
 import tkinter as tk
 from tkinter import messagebox, filedialog, ttk
 import numpy as np
-from omdl_csv_utils import prompt_metadata, build_filename, write_metadata
+from common.omdl_csv_utils import prompt_metadata, build_filename, write_metadata
 import serial
 import threading
 
@@ -264,7 +270,7 @@ class StabilityMeasurementVI:
         self.connect_shutter()
 
     def connect_only_ccd(self):
-        current_dir = os.path.dirname(os.path.abspath(__file__))
+        current_dir = str(_PROJECT_ROOT)
         andor_driver_path = r"C:\Program Files\Andor SOLIS"
         
         try:

@@ -21,7 +21,8 @@ class AndorDeviceManager:
             print("📡 장치가 이미 초기화되어 활성화 상태입니다.")
             return True
 
-        current_dir = os.path.dirname(os.path.abspath(__file__))
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        current_dir = project_root
         andor_driver_path = r"C:\Program Files\Andor SOLIS"
 
         try:

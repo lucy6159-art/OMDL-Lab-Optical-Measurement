@@ -1,3 +1,9 @@
+import sys
+from pathlib import Path as _Path
+_PROJECT_ROOT = _Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 
 import csv
 import math
@@ -6,7 +12,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 import numpy as np
-from omdl_csv_utils import prompt_metadata, build_filename, write_metadata
+from common.omdl_csv_utils import prompt_metadata, build_filename, write_metadata
 
 try:
     from scipy.optimize import curve_fit

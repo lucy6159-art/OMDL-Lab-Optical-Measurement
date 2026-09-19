@@ -1,12 +1,12 @@
-import tkinter as tk
-from tkinter import messagebox
 import os
 import sys
 import subprocess
+import tkinter as tk
+from tkinter import messagebox
 
 
 class LabAutomationMainboard:
-    """OMDL Optical Characterization - Main Dashboard"""
+    """OMDL Optical Characterization - Main Dashboard."""
 
     def __init__(self, window):
         self.window = window
@@ -15,19 +15,13 @@ class LabAutomationMainboard:
         self.window.minsize(680, 820)
         self.window.config(bg="#0F172A")
 
-        # 현재 대시보드를 실행한 Python 환경을 그대로 사용
         self.current_python = sys.executable
-
-        # 대시보드 파일이 있는 폴더를 기준으로 모든 프로그램 실행
         self.base_dir = os.path.dirname(os.path.abspath(__file__))
         os.chdir(self.base_dir)
 
         self.build_ui()
 
     def build_ui(self):
-        # =========================================================
-        # Header
-        # =========================================================
         header = tk.Frame(self.window, bg="#1E293B", height=92)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
@@ -48,9 +42,6 @@ class LabAutomationMainboard:
             bg="#1E293B",
         ).pack(anchor="w", padx=32, pady=(2, 0))
 
-        # =========================================================
-        # Main menu
-        # =========================================================
         menu_frame = tk.Frame(self.window, bg="#0F172A", padx=28, pady=18)
         menu_frame.pack(fill=tk.BOTH, expand=True)
 
@@ -62,69 +53,47 @@ class LabAutomationMainboard:
             bg="#0F172A",
         ).pack(anchor="w", pady=(0, 7))
 
-        # 명시적으로 실제 파일명을 지정한다.
-        # 따라서 sub_xxx.py.py 같은 이중 확장자를 절대로 만들거나 찾지 않는다.
         self.programs = [
             {
                 "title": "PL / ASE 측정",
                 "subtitle": "실시간 스펙트럼 · Power · Peak / Integrated Intensity · CSV 저장",
-                "file": "sub_ase_finder_PL_ASE_power_graphs_UI_clean(1).py",
-                "fallbacks": [
-                    "sub_ase_finder_PL_ASE_tabs_motor_scan_BSC201_DRV250(2).py",
-                    "sub_ase_finder_PL_ASE_power_graphs_UI_clean(1).py",
-                    "sub_ase_finder_PL_ASE_power_graphs_UI_clean.py",
-                ],
+                "file": os.path.join("measurement", "pl_ase.py"),
+                "args": [],
                 "color": "#2563EB",
             },
             {
                 "title": "자동 모터 측정 / Scan",
-                "subtitle": "BSC201 + DRV250 · 위치별 Power / PL / ASE 자동 측정",
-                "file": "sub_ase_finder_PL_ASE_tabs_motor_scan_BSC201_DRV250_standardized.py",
-                "fallbacks": [
-                    "sub_ase_finder_BSC201_DRV250.py",
-                ],
+                "subtitle": "BSC201 + DRV250 · PL/ASE 앱의 Motor Scan 탭 바로 실행",
+                "file": os.path.join("measurement", "pl_ase.py"),
+                "args": ["--motor"],
                 "color": "#0891B2",
             },
             {
                 "title": "Absorption 측정 · 300 l/mm",
                 "subtitle": "Kymera 328i 300 l/mm · 4-window stitching · 200–1100 nm",
-                "file": "sub_absorption_measurement_300lmm_standardized.py",
-                "fallbacks": [
-                    "sub_absorption_measurement_300lmm(1).py",
-                    "sub_absorption_measurement_deuterium_halogen_csv(1).py",
-                    "sub_absorption_measurement.py",
-                    "sub_absorption_measurement_deuterium_halogen_csv.py",
-                ],
+                "file": os.path.join("measurement", "absorption.py"),
+                "args": [],
                 "color": "#059669",
             },
             {
                 "title": "Edge Emission · VSL / SES",
-                "subtitle": "VSL Net Gain G · SES Optical Loss α · 향후 Blade / Slit 모터 자동화",
-                "file": "sub_edge_emission_VSL_SES_standardized.py",
-                "fallbacks": [
-                    "sub_edge_emission_VSL_SES(1).py",
-                ],
+                "subtitle": "VSL Net Gain G · SES Optical Loss α · Blade / Slit 자동화 skeleton",
+                "file": os.path.join("measurement", "edge_vsl_ses.py"),
+                "args": [],
                 "color": "#DC2626",
             },
             {
                 "title": "Beam Profiler",
                 "subtitle": "FLIR CMOS · Beam Size · FWHM · 1/e² · Beam Area",
-                "file": "sub_beam_profiler_FLIR_advanced_standardized.py",
-                "fallbacks": [
-                    "sub_beam_profiler_FLIR_advanced(2).py",
-                    "sub_beam_profiler_FLIR_advanced.py",
-                    "sub_beam_profiler.py",
-                ],
+                "file": os.path.join("measurement", "beam_profiler.py"),
+                "args": [],
                 "color": "#D97706",
             },
             {
                 "title": "안정성 / Photostability 측정",
                 "subtitle": "시간에 따른 PL / ASE 변화 · Degradation 분석",
-                "file": "sub_stability_continuous_laser_standardized.py",
-                "fallbacks": [
-                    "sub_stability_continuous_laser(2).py",
-                    "sub_stability.py",
-                ],
+                "file": os.path.join("measurement", "stability.py"),
+                "args": [],
                 "color": "#7C3AED",
             },
         ]
@@ -132,9 +101,6 @@ class LabAutomationMainboard:
         for program in self.programs:
             self.create_program_button(menu_frame, program)
 
-        # =========================================================
-        # Analysis section
-        # =========================================================
         tk.Label(
             menu_frame,
             text="DATA ANALYSIS",
@@ -143,21 +109,36 @@ class LabAutomationMainboard:
             bg="#0F172A",
         ).pack(anchor="w", pady=(16, 7))
 
-        graph = {
-            "title": "CSV 그래프 / 데이터 분석",
-            "subtitle": "PL · ASE · Absorption 등 여러 CSV를 불러와 개별 / 중첩 그래프 비교",
-            "file": "sub_csv_to_graph_analysis_standardized.py",
-            "fallbacks": [
-                "sub_csv to graph_analysis(1).py",
-                "sub_csv to graph_analysis.py",
-            ],
-            "color": "#475569",
-        }
-        self.create_program_button(menu_frame, graph)
+        self.create_program_button(
+            menu_frame,
+            {
+                "title": "CSV 그래프 / 데이터 분석",
+                "subtitle": "PL · ASE · Absorption · Beam · VSL · SES · Stability · MotorScan · Filter / Overlay",
+                "file": os.path.join("analysis", "csv_graph_analysis.py"),
+                "args": [],
+                "color": "#475569",
+            },
+        )
 
-        # =========================================================
-        # Bottom notice
-        # =========================================================
+        tk.Label(
+            menu_frame,
+            text="HARDWARE / CALIBRATION",
+            font=("맑은 고딕", 9, "bold"),
+            fg="#64748B",
+            bg="#0F172A",
+        ).pack(anchor="w", pady=(16, 7))
+
+        self.create_program_button(
+            menu_frame,
+            {
+                "title": "Motor Calibration Test",
+                "subtitle": "BSC201 / DRV250 · ND filter calibration scan",
+                "file": os.path.join("hardware", "motor_test.py"),
+                "args": [],
+                "color": "#0F766E",
+            },
+        )
+
         notice = tk.LabelFrame(
             self.window,
             text="  SYSTEM NOTE  ",
@@ -173,8 +154,8 @@ class LabAutomationMainboard:
             notice,
             text=(
                 "• 하드웨어를 사용하는 측정 프로그램은 동시에 실행하지 않는 것을 권장합니다.\n"
-                "• 프로그램은 현재 대시보드와 같은 폴더의 .py 파일을 직접 실행합니다.\n"
-                "• 파일명이 바뀐 경우 해당 프로그램의 'file' 항목만 수정하면 됩니다."
+                "• 프로그램은 이 dashboard 파일을 기준으로 프로젝트 내부 경로의 .py 파일을 실행합니다.\n"
+                "• CSV는 표준 metadata / filename 규칙을 사용하며, 공통 저장 로직은 common/omdl_csv_utils.py에 있습니다."
             ),
             font=("맑은 고딕", 8),
             fg="#CBD5E1",
@@ -223,36 +204,22 @@ class LabAutomationMainboard:
             justify=tk.LEFT,
         ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 12))
 
-    def find_program(self, program):
-        candidates = [program["file"]] + program.get("fallbacks", [])
-        for filename in candidates:
-            path = os.path.join(self.base_dir, filename)
-            if os.path.isfile(path):
-                return path
-        return None, candidates
-
     def open_program(self, program):
-        result = self.find_program(program)
-
-        if isinstance(result, tuple):
-            _, candidates = result
+        target_path = os.path.join(self.base_dir, program["file"])
+        if not os.path.isfile(target_path):
             messagebox.showerror(
                 "파일을 찾을 수 없습니다",
-                "해당 프로그램 파일을 찾지 못했습니다.\n\n"
-                + "\n".join(f"• {name}" for name in candidates)
-                + f"\n\n현재 폴더:\n{self.base_dir}",
+                f"프로그램 파일을 찾지 못했습니다.\n\n{target_path}",
             )
             return
 
-        target_path = result
-
         try:
             subprocess.Popen(
-                [self.current_python, target_path],
+                [self.current_python, target_path, *program.get("args", [])],
                 cwd=self.base_dir,
             )
             self.lbl_status.config(
-                text=f"실행됨: {os.path.basename(target_path)}",
+                text=f"실행됨: {program['file']}",
                 fg="#10B981",
             )
         except Exception as e:

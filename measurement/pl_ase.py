@@ -1,8 +1,14 @@
+import sys
+from pathlib import Path as _Path
+_PROJECT_ROOT = _Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 import ctypes, os, time, json, tkinter as tk, threading
 from tkinter import messagebox, filedialog, ttk
 from pathlib import Path
 import numpy as np
-from omdl_csv_utils import prompt_metadata, build_filename, write_metadata
+from common.omdl_csv_utils import prompt_metadata, build_filename, write_metadata
 import serial
 from serial.tools import list_ports
 
@@ -53,7 +59,11 @@ class PLAseAcquisitionVI:
         self.motor_stop_event = threading.Event()
         self.motor_results = []
         self.motor_scan_thread = None
-        self.build_ui(); self.draw_empty_chart(); self.window.protocol('WM_DELETE_WINDOW',self.on_closing); self.window.after(150,self.initialize_all_hardware)
+        self.open_motor_tab_on_start = "--motor" in sys.argv
+        self.build_ui(); self.draw_empty_chart(); self.window.protocol('WM_DELETE_WINDOW',self.on_closing)
+        if self.open_motor_tab_on_start:
+            self.window.after_idle(lambda: self.main_notebook.select(self.motor_tab))
+        self.window.after(150,self.initialize_all_hardware)
 
     def build_ui(self):
         top = tk.Frame(
@@ -1657,7 +1667,7 @@ class PLAseAcquisitionVI:
         if self.andor:
             try:self.andor.ShutDown()
             except:pass
-        self.andor=None; here=os.path.dirname(os.path.abspath(__file__)); solis=r'C:\Program Files\Andor Solis'
+        self.andor=None; here=str(_PROJECT_ROOT); solis=r'C:\Program Files\Andor Solis'
         for d in [here,solis]:
             try:
                 if os.path.isdir(d): os.add_dll_directory(d)
@@ -1677,7 +1687,7 @@ class PLAseAcquisitionVI:
             self.andor=None; self.set_hw_status('ccd',False); self.set_status(f'CCD 연결 실패: {e}','#C62828'); print('[CCD]',e)
 
     def connect_shamrock(self):
-        self.set_hw_status('spec',False,'CONNECTING...'); self.shamrock=None; here=os.path.dirname(os.path.abspath(__file__)); solis=r'C:\Program Files\Andor Solis'
+        self.set_hw_status('spec',False,'CONNECTING...'); self.shamrock=None; here=str(_PROJECT_ROOT); solis=r'C:\Program Files\Andor Solis'
         for d in [here,solis]:
             try:
                 if os.path.isdir(d): os.add_dll_directory(d)

@@ -1,8 +1,16 @@
+import sys
+from pathlib import Path as _Path
+_PROJECT_ROOT = _Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 import os
 import sys
 import time
 import csv
 import pyvisa
+import tkinter as tk
+from common.omdl_csv_utils import prompt_metadata, build_filename, write_metadata
 
 try:
     from pylablib.devices import Thorlabs
@@ -88,13 +96,53 @@ def scan_continuous_200mm_roundtrip():
         print(f" 🚀 [STEP 5] 초고속 논스톱 스캔 시작 (왕복 200mm)")
         print("=" * 65)
         
-        csv_filename = f"FilterScan_RoundTrip200mm_{time.strftime('%Y%m%d_%H%M%S')}.csv"
-        print(f" 💾 측정 결과는 [{csv_filename}] 파일에 실시간 저장됩니다.\n")
-        
+        # Standardized OMDL filename / metadata.
+        root = tk.Tk()
+        root.withdraw()
+
+        metadata = prompt_metadata(
+            root,
+            "MotorScan",
+            defaults={
+                "SampleID": "CAL",
+                "Material": "Filter",
+                "Amount": "NA",
+                "Geometry": "Optics",
+                "Condition": "FilterScan",
+            },
+            geometry_options=["Optics"],
+        )
+
+        root.destroy()
+
+        if metadata is None:
+            print("저장 metadata 입력이 취소되어 스캔을 중단합니다.")
+            return
+
+        metadata["Condition"] = metadata.get("Condition") or "FilterScan"
+
+        csv_filename = build_filename(metadata)
+        print(f"측정 결과는 [{csv_filename}] 파일에 저장됩니다.")
+
         with open(csv_filename, mode='w', newline='', encoding='utf-8-sig') as file:
+            write_metadata(
+                file,
+                metadata,
+                {
+                    "DataRole": "MotorScan",
+                    "CalibrationTarget": "ND Filter",
+                    "ScanMode": "RoundTrip200mm",
+                    "StepsPerMM": STEPS_PER_MM,
+                }
+            )
             writer = csv.writer(file)
-            writer.writerow(["Cycle_Phase", "Absolute_Step", "Program_Position(mm)", "Power(mW)"])
-            
+            writer.writerow([
+                "Cycle_Phase",
+                "Absolute_Step",
+                "Program_Position_mm",
+                "Power_mW"
+            ])
+
             for phase_name, target_pos in scan_sequences:
                 print(f"\n 🔄 진행 시퀀스: {phase_name}")
                 print("-" * 50)
