@@ -1,0 +1,22 @@
+```bat
+@echo off
+title Lab Automation - Main Dashboard
+
+echo ========================================
+echo       LAB AUTOMATION MAIN DASHBOARD
+echo ========================================
+echo.
+
+cd /d "C:\LabAutomation"
+
+echo [INFO] Starting Main Dashboard...
+echo.
+
+python main_dashboard.py
+
+echo.
+echo ========================================
+echo       프로그램이 종료되었습니다.
+echo ========================================
+pause
+```
