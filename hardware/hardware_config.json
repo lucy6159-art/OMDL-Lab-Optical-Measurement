@@ -1,0 +1,28 @@
+{
+  "andor": {
+    "driver_dir": "C:\\Program Files\\Andor Solis",
+    "initialize_path": "C:\\Program Files\\Andor Solis"
+  },
+  "shamrock": {
+    "driver_dir": "C:\\Program Files\\Andor Solis"
+  },
+  "sc10": {
+    "port": "",
+    "baudrate": 9600
+  },
+  "power_meter": {
+    "resource": ""
+  },
+  "motor": {
+    "serial_number": "40368774",
+    "channel": 1,
+    "steps_per_mm": 409600.0,
+    "velocity_units_per_mm_s": 21987328.0,
+    "accel_units_per_mm_s2": 4506.0,
+    "default_speed_mm_s": 0.5,
+    "default_accel_mm_s2": 0.5
+  },
+  "flir": {
+    "serial_number": "25322395"
+  }
+}
