@@ -14,6 +14,14 @@ from .flir import FLIRBlackflyS
 from .power_meter import PowerMeter
 from .sc10 import SC10Shutter
 from .shamrock import ShamrockSpectrograph
+from .simulated import (
+    SimulatedAndorCCD,
+    SimulatedShamrock,
+    SimulatedSC10,
+    SimulatedPowerMeter,
+    SimulatedMotor,
+    SimulatedFLIR,
+)
 
 
 class HardwareManager:
@@ -30,9 +38,10 @@ class HardwareManager:
 
     CONFIG_NAME = "hardware_config.json"
 
-    def __init__(self, project_dir: Optional[str] = None, config_path: Optional[str] = None):
+    def __init__(self, project_dir: Optional[str] = None, config_path: Optional[str] = None, simulation: bool = False):
         self.project_dir = os.path.abspath(project_dir or os.getcwd())
         self.config_path = config_path or os.path.join(self.project_dir, "hardware", self.CONFIG_NAME)
+        self.simulation = bool(simulation)
         self.lock = threading.RLock()
         self.adapters = {}
         self._listeners: list[Callable[[HardwareState], None]] = []
@@ -100,12 +109,20 @@ class HardwareManager:
         m = self.config["motor"]
         f = self.config["flir"]
 
-        self.andor = AndorCCD(**a)
-        self.shamrock = ShamrockSpectrograph(**s)
-        self.sc10 = SC10Shutter(port=q.get("port", ""), baudrate=q.get("baudrate", 9600))
-        self.power_meter = PowerMeter(resource_name=p.get("resource", ""))
-        self.motor = BSC201DRV250(**m)
-        self.flir = FLIRBlackflyS(serial_number=f.get("serial_number", "25322395"))
+        if self.simulation:
+            self.andor = SimulatedAndorCCD(detector_width=1024, detector_height=255)
+            self.shamrock = SimulatedShamrock()
+            self.sc10 = SimulatedSC10(port=q.get("port", "SIM"), baudrate=q.get("baudrate", 9600))
+            self.power_meter = SimulatedPowerMeter(resource_name=p.get("resource", "SIM::POWER"))
+            self.motor = SimulatedMotor(**m)
+            self.flir = SimulatedFLIR(serial_number=f.get("serial_number", "25322395"))
+        else:
+            self.andor = AndorCCD(**a)
+            self.shamrock = ShamrockSpectrograph(**s)
+            self.sc10 = SC10Shutter(port=q.get("port", ""), baudrate=q.get("baudrate", 9600))
+            self.power_meter = PowerMeter(resource_name=p.get("resource", ""))
+            self.motor = BSC201DRV250(**m)
+            self.flir = FLIRBlackflyS(serial_number=f.get("serial_number", "25322395"))
 
         self.adapters = {
             "Andor CCD": self.andor,
@@ -158,6 +175,18 @@ class HardwareManager:
             ok = bool(adapter.connect(**kwargs))
             self._sync_config_identifiers()
             return ok
+
+    def disconnect(self, name: str) -> None:
+        """Disconnect one shared device without touching the other devices."""
+        with self.lock:
+            adapter = self.adapters[name]
+            if hasattr(adapter, "disconnect"):
+                adapter.disconnect()
+            elif hasattr(adapter, "close"):
+                adapter.close()
+            elif hasattr(adapter, "shutdown"):
+                adapter.shutdown()
+            self._sync_config_identifiers()
 
     def disconnect_all(self) -> None:
         with self.lock:

@@ -34,21 +34,27 @@ class AbsorptionFrame(tk.Frame):
 
         ref=section(left,"REFERENCE ACQUISITION")
         row(ref,"Dark frames",self.dark_avg,8);row(ref,"Glass frames",self.ref_avg,8);row(ref,"Sample frames",self.sample_avg,8);row(ref,"Center λ",self.center,8,"nm")
-        button(ref,"CAPTURE DARK",lambda:self.capture_reference("dark"),kind="green").pack(fill=tk.X,pady=2)
-        button(ref,"CAPTURE GLASS",lambda:self.capture_reference("glass"),kind="green").pack(fill=tk.X,pady=2)
-        button(ref,"CAPTURE SAMPLE",lambda:self.capture_reference("sample"),kind="green").pack(fill=tk.X,pady=2)
-        button(ref,"4-WINDOW DARK / GLASS / SAMPLE",self.capture_4_windows,kind="green").pack(fill=tk.X,pady=2)
+        button(ref,"1. CAPTURE DARK",lambda:self.capture_reference("dark"),kind="green").pack(fill=tk.X,pady=2)
+        button(ref,"2. CAPTURE GLASS (REFERENCE)",lambda:self.capture_reference("glass"),kind="green").pack(fill=tk.X,pady=2)
+        button(ref,"3. CAPTURE SAMPLE",lambda:self.capture_reference("sample"),kind="green").pack(fill=tk.X,pady=2)
+        button(ref,"4-WINDOW SCAN (ADVANCED)",self.capture_4_windows,kind="green").pack(fill=tk.X,pady=2)
 
-        formula=tk.LabelFrame(left,text="  CALCULATION  ",font=("맑은 고딕",9,"bold"),bg=C["white"],fg=C["green_dark"],bd=1,relief=tk.GROOVE,padx=8,pady=8);formula.pack(fill=tk.X,padx=7,pady=(0,7))
-        for lab,expr in [("Transmission","T(λ) = [ I_sample − I_dark ] / [ I_glass − I_dark ]"),("Absorption","A(%) = 100 × [ 1 − T(λ) ]"),("Absorbance","Abs(OD) = − log₁₀ T(λ)")]:
+        formula=tk.LabelFrame(left,text="  CALCULATION — HOW THE RESULT IS OBTAINED  ",font=("맑은 고딕",9,"bold"),bg=C["white"],fg=C["green_dark"],bd=1,relief=tk.GROOVE,padx=8,pady=8);formula.pack(fill=tk.X,padx=7,pady=(0,7))
+        formula_items=[
+            ("Transmission", "T(λ) = [ I_sample − I_dark ]\n          / [ I_glass − I_dark ]"),
+            ("Absorption", "A(%) = 100 × [ 1 − T(λ) ]"),
+            ("Absorbance", "Abs(OD) = − log₁₀ [ T(λ) ]"),
+        ]
+        for lab,expr in formula_items:
             tk.Label(formula,text=lab,bg=C["white"],fg=C["text"],font=("맑은 고딕",8,"bold"),anchor="w").pack(fill=tk.X)
-            tk.Label(formula,text=expr,bg=C["green_pale"],fg=C["green_dark"],font=("Consolas",9,"bold"),anchor="w",padx=6,pady=7).pack(fill=tk.X,pady=(2,7))
+            tk.Label(formula,text=expr,bg=C["green_pale"],fg=C["green_dark"],font=("Consolas",9,"bold"),anchor="w",justify="left",padx=6,pady=5).pack(fill=tk.X,pady=(2,7))
+        tk.Label(formula,text="Use the three measured spectra above: dark, glass reference, and sample.",bg=C["white"],fg=C["muted"],font=("맑은 고딕",7),anchor="w",justify="left",wraplength=285).pack(fill=tk.X,pady=(0,2))
 
         check=section(left,"MEASUREMENT CHECK")
         self.dark_state=tk.Label(check,text="● DARK   NOT READY",bg=C["panel"],fg=C["red"],anchor="w",font=("Consolas",8,"bold"));self.dark_state.pack(fill=tk.X,pady=2)
         self.ref_state=tk.Label(check,text="● GLASS  NOT READY",bg=C["panel"],fg=C["red"],anchor="w",font=("Consolas",8,"bold"));self.ref_state.pack(fill=tk.X,pady=2)
         self.sample_state=tk.Label(check,text="● SAMPLE NOT READY",bg=C["panel"],fg=C["red"],anchor="w",font=("Consolas",8,"bold"));self.sample_state.pack(fill=tk.X,pady=2)
-        button(check,"CALCULATE",self.calculate,kind="green").pack(fill=tk.X,pady=3)
+        button(check,"CALCULATE ABSORPTION",self.calculate,kind="green").pack(fill=tk.X,pady=3)
         self.status_label=tk.Label(check,text="Idle",bg=C["green_pale"],fg=C["text"],font=("Consolas",8,"bold"),anchor="w");self.status_label.pack(fill=tk.X,pady=3)
 
         fig,canvas=make_figure(right,(9.2,6.0));self.fig,self.canvas=fig,canvas;self.ax=fig.add_subplot(111);self._draw_empty()

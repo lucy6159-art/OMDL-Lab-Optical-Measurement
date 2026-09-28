@@ -23,7 +23,7 @@ class EdgeEmissionFrame(tk.Frame):
         self.gamma=tk.DoubleVar(value=1.0)
         self.vsl_slit=tk.DoubleVar(value=50.0);self.vsl_start=tk.DoubleVar(value=0.0);self.vsl_end=tk.DoubleVar(value=1000.0);self.vsl_step=tk.DoubleVar(value=50.0)
         self.ses_slit=tk.DoubleVar(value=50.0);self.ses_start=tk.DoubleVar(value=0.0);self.ses_end=tk.DoubleVar(value=1000.0);self.ses_step=tk.DoubleVar(value=50.0)
-        self.wavelength=tk.DoubleVar(value=650.0);self.bandwidth=tk.DoubleVar(value=5.0);self.running=False;self.stop_event=threading.Event();self._build()
+        self.wavelength=tk.DoubleVar(value=650.0);self.bandwidth=tk.DoubleVar(value=5.0);        self.vsl_next_um=tk.DoubleVar(value=self.vsl_start.get());self.ses_next_um=tk.DoubleVar(value=self.ses_start.get());        self.vsl_point_status=tk.StringVar(value="No VSL points measured");        self.ses_point_status=tk.StringVar(value="No SES points measured");        self.running=False;self.stop_event=threading.Event();self._build()
 
     @property
     def hw(self): return getattr(self.app,"hw",None)
@@ -38,11 +38,19 @@ class EdgeEmissionFrame(tk.Frame):
 
         vs=section(left,"VSL SETTINGS")
         row(vs,"Slit width",self.vsl_slit,8,"µm");row(vs,"Start",self.vsl_start,8,"µm");row(vs,"End",self.vsl_end,8,"µm");row(vs,"Step",self.vsl_step,8,"µm");row(vs,"Target λ",self.wavelength,8,"nm");row(vs,"Integration",self.bandwidth,8,"nm");row(vs,"Γ",self.gamma,8)
-        button(vs,"MEASURE VSL",self.measure_vsl,kind="green").pack(fill=tk.X,pady=2);button(vs,"LOAD VSL DEMO",self.load_vsl).pack(fill=tk.X,pady=2);button(vs,"FIT VSL G",self.fit_vsl,kind="green").pack(fill=tk.X,pady=2)
+        self.vsl_measure_button=button(vs,"MEASURE VSL POINT  •  1 CLICK = 1 POINT",self.measure_vsl,kind="green")
+        self.vsl_measure_button.pack(fill=tk.X,pady=(5,2))
+        tk.Label(vs,text="Each click moves to the next stripe length, acquires one spectrum,\nand adds exactly one VSL data point to the plot/table.",bg=C["green_pale"],fg=C["green_dark"],font=("맑은 고딕",7,"bold"),justify=tk.LEFT,anchor="w",padx=6,pady=5).pack(fill=tk.X,pady=(0,3))
+        tk.Label(vs,textvariable=self.vsl_point_status,bg=C["white"],fg=C["green_dark"],font=("Consolas",8,"bold"),anchor="w").pack(fill=tk.X,pady=(0,3))
+        button(vs,"LOAD VSL DEMO",self.load_vsl).pack(fill=tk.X,pady=2);button(vs,"FIT VSL G",self.fit_vsl,kind="green").pack(fill=tk.X,pady=2)
 
         ss=section(left,"SES SETTINGS")
         row(ss,"Slit width",self.ses_slit,8,"µm");row(ss,"Distance start",self.ses_start,8,"µm");row(ss,"Distance end",self.ses_end,8,"µm");row(ss,"Distance step",self.ses_step,8,"µm")
-        button(ss,"MEASURE SES",self.measure_ses,kind="green").pack(fill=tk.X,pady=2);button(ss,"LOAD SES DEMO",self.load_ses).pack(fill=tk.X,pady=2);button(ss,"FIT SES α",self.fit_ses,kind="green").pack(fill=tk.X,pady=2);button(ss,"STOP",self.stop,kind="red").pack(fill=tk.X,pady=2)
+        self.ses_measure_button=button(ss,"MEASURE SES POINT  •  1 CLICK = 1 POINT",self.measure_ses,kind="green")
+        self.ses_measure_button.pack(fill=tk.X,pady=(5,2))
+        tk.Label(ss,text="Each click moves to the next distance, acquires one spectrum,\nand adds exactly one SES data point to the plot/table.",bg=C["green_pale"],fg=C["green_dark"],font=("맑은 고딕",7,"bold"),justify=tk.LEFT,anchor="w",padx=6,pady=5).pack(fill=tk.X,pady=(0,3))
+        tk.Label(ss,textvariable=self.ses_point_status,bg=C["white"],fg=C["green_dark"],font=("Consolas",8,"bold"),anchor="w").pack(fill=tk.X,pady=(0,3))
+        button(ss,"LOAD SES DEMO",self.load_ses).pack(fill=tk.X,pady=2);button(ss,"FIT SES α",self.fit_ses,kind="green").pack(fill=tk.X,pady=2);button(ss,"STOP",self.stop,kind="red").pack(fill=tk.X,pady=2)
 
         result=section(left,"RESULT");tk.Label(result,textvariable=self.gain_var,bg=C["green_light"],fg=C["green_dark"],font=("Consolas",11,"bold"),anchor="w",padx=7,pady=7).pack(fill=tk.X,pady=2);tk.Label(result,textvariable=self.loss_var,bg=C["red_light"],fg=C["red"],font=("Consolas",11,"bold"),anchor="w",padx=7,pady=7).pack(fill=tk.X,pady=2);self.material_label=tk.Label(result,text="Material gain g = (G+α)/Γ : --- cm⁻¹",bg=C["panel"],fg=C["text"],font=("Consolas",8,"bold"),anchor="w");self.material_label.pack(fill=tk.X,pady=3);button(result,"CLEAR",self.clear).pack(fill=tk.X,pady=2)
 
@@ -72,50 +80,93 @@ class EdgeEmissionFrame(tk.Frame):
         return float(np.nanmax(y))
 
     def measure_vsl(self):
-        if self.running:return
+        if self.running:
+            return
         if not self.hw or self.hw.motor.state.state.value!="CONNECTED" or self.hw.andor.state.state.value!="CONNECTED":
-            if self.app:self.app.set_status("Connect BSC201 and Andor before VSL.");return
-        if self.hw.shamrock.state.state.value=="CONNECTED":
-            try:self.wavelength.set(self.hw.shamrock.set_wavelength(self.wavelength.get()))
-            except Exception:pass
-        self.running=True;self.stop_event.clear();self.vsl_L=[];self.vsl_I=[];threading.Thread(target=self._vsl_worker,name="OMDL-VSL",daemon=True).start()
-
-    def _vsl_worker(self):
+            if self.app:self.app.set_status("Connect BSC201 and Andor before measuring one VSL point.")
+            return
         try:
-            start,end,step=self.vsl_start.get(),self.vsl_end.get(),abs(self.vsl_step.get());positions=np.arange(start,end+step/2,step)
-            self.hw.motor.setup_velocity(max_velocity=0.3,acceleration=0.3)
-            for um in positions:
-                if self.stop_event.is_set():break
-                self.hw.motor.move_to(float(um)/1000.0,wait=True);time.sleep(.15);y=self.hw.andor.acquire_spectrum(timeout_s=2.0);x=self._get_axis(len(y));I=self._scalar_from_spectrum(x,y)
-                self.vsl_L.append(float(um)/10000.0);self.vsl_I.append(I);self.after(0,self._draw)
+            current=float(self.vsl_next_um.get()); end=float(self.vsl_end.get()); step=abs(float(self.vsl_step.get()))
+            if current > end + 1e-9:
+                if self.app:self.app.set_status("VSL scan range complete — no more points to measure.")
+                return
+            self.running=True; self.stop_event.clear()
+            threading.Thread(target=self._vsl_point_worker,args=(current,step),name="OMDL-VSL-POINT",daemon=True).start()
         except Exception as exc:
-            self.after(0, lambda e=str(exc): self.app.set_status(f"VSL error: {e}") if self.app else None)
-        finally:self.running=False;self.after(0,self.fit_vsl)
+            if self.app:self.app.set_status(f"VSL point setup error: {exc}")
+
+    def _vsl_point_worker(self, um, step):
+        try:
+            if self.hw.shamrock.state.state.value=="CONNECTED":
+                try:self.wavelength.set(self.hw.shamrock.set_wavelength(self.wavelength.get()))
+                except Exception:pass
+            self.hw.motor.setup_velocity(max_velocity=0.3,acceleration=0.3)
+            self.hw.motor.move_to(float(um)/1000.0,wait=True)
+            time.sleep(.15)
+            y=self.hw.andor.acquire_spectrum(timeout_s=2.0);x=self._get_axis(len(y));I=self._scalar_from_spectrum(x,y)
+            self.vsl_L.append(float(um)/10000.0);self.vsl_I.append(I)
+            next_um=um+step
+            self.after(0,lambda: self._finish_vsl_point(um,next_um))
+            self.after(0,self._draw)
+        except Exception as exc:
+            self.after(0, lambda e=str(exc): self.app.set_status(f"VSL point error: {e}") if self.app else None)
+        finally:
+            self.running=False
+
+    def _finish_vsl_point(self, measured_um, next_um):
+        self.vsl_next_um.set(next_um)
+        n=len(self.vsl_L);total=max(int((self.vsl_end.get()-self.vsl_start.get())/max(abs(self.vsl_step.get()),1e-12))+1,1)
+        if measured_um <= self.vsl_end.get()+1e-9:
+            state="READY FOR NEXT POINT" if next_um <= self.vsl_end.get()+1e-9 else "RANGE COMPLETE"
+            self.vsl_point_status.set(f"Point {n} / {total}   Measured: {measured_um:g} µm   →   Next: {next_um:g} µm   [{state}]")
+            if self.app:self.app.set_status(f"VSL point {n} measured at {measured_um:g} µm")
 
     def measure_ses(self):
-        if self.running:return
+        if self.running:
+            return
         if not self.hw or self.hw.motor.state.state.value!="CONNECTED" or self.hw.andor.state.state.value!="CONNECTED":
-            if self.app:self.app.set_status("Connect BSC201 and Andor before SES.");return
-        self.running=True;self.stop_event.clear();self.ses_x=[];self.ses_I=[];threading.Thread(target=self._ses_worker,name="OMDL-SES",daemon=True).start()
-
-    def _ses_worker(self):
+            if self.app:self.app.set_status("Connect BSC201 and Andor before measuring one SES point.")
+            return
         try:
-            start,end,step=self.ses_start.get(),self.ses_end.get(),abs(self.ses_step.get());positions=np.arange(start,end+step/2,step);self.hw.motor.setup_velocity(max_velocity=0.3,acceleration=0.3)
-            vals=[]
-            for um in positions:
-                if self.stop_event.is_set():break
-                self.hw.motor.move_to(float(um)/1000.0,wait=True);time.sleep(.15);y=self.hw.andor.acquire_spectrum(timeout_s=2.0);x=self._get_axis(len(y));I=max(self._scalar_from_spectrum(x,y),1e-15);vals.append((float(um)/10000.0,float(np.log(I))))
-                self.ses_x.append(vals[-1][0]);self.ses_I.append(vals[-1][1]);self.after(0,self._draw)
+            current=float(self.ses_next_um.get()); end=float(self.ses_end.get()); step=abs(float(self.ses_step.get()))
+            if current > end + 1e-9:
+                if self.app:self.app.set_status("SES scan range complete — no more points to measure.")
+                return
+            self.running=True; self.stop_event.clear()
+            threading.Thread(target=self._ses_point_worker,args=(current,step),name="OMDL-SES-POINT",daemon=True).start()
         except Exception as exc:
-            self.after(0, lambda e=str(exc): self.app.set_status(f"SES error: {e}") if self.app else None)
-        finally:self.running=False;self.after(0,self.fit_ses)
+            if self.app:self.app.set_status(f"SES point setup error: {exc}")
+
+    def _ses_point_worker(self, um, step):
+        try:
+            self.hw.motor.setup_velocity(max_velocity=0.3,acceleration=0.3)
+            self.hw.motor.move_to(float(um)/1000.0,wait=True)
+            time.sleep(.15)
+            y=self.hw.andor.acquire_spectrum(timeout_s=2.0);x=self._get_axis(len(y));I=max(self._scalar_from_spectrum(x,y),1e-15)
+            value=(float(um)/10000.0,float(np.log(I)))
+            self.ses_x.append(value[0]);self.ses_I.append(value[1])
+            next_um=um+step
+            self.after(0,lambda: self._finish_ses_point(um,next_um))
+            self.after(0,self._draw)
+        except Exception as exc:
+            self.after(0, lambda e=str(exc): self.app.set_status(f"SES point error: {e}") if self.app else None)
+        finally:
+            self.running=False
+
+    def _finish_ses_point(self, measured_um, next_um):
+        self.ses_next_um.set(next_um)
+        n=len(self.ses_x);total=max(int((self.ses_end.get()-self.ses_start.get())/max(abs(self.ses_step.get()),1e-12))+1,1)
+        if measured_um <= self.ses_end.get()+1e-9:
+            state="READY FOR NEXT POINT" if next_um <= self.ses_end.get()+1e-9 else "RANGE COMPLETE"
+            self.ses_point_status.set(f"Point {n} / {total}   Measured: {measured_um:g} µm   →   Next: {next_um:g} µm   [{state}]")
+            if self.app:self.app.set_status(f"SES point {n} measured at {measured_um:g} µm")
 
     def stop(self):
         self.stop_event.set();self.running=False
         try:
             if self.hw:self.hw.motor.stop()
         except Exception:pass
-        if self.app:self.app.set_status("VSL / SES STOP requested")
+        if self.app:self.app.set_status("VSL / SES measurement stopped — current point-by-point progress kept")
 
     def load_vsl(self):
         if np is None:return
@@ -149,4 +200,4 @@ class EdgeEmissionFrame(tk.Frame):
         except Exception:pass
 
     def clear(self):
-        self.stop();self.vsl_L=[];self.vsl_I=[];self.ses_x=[];self.ses_I=[];self.gain_var.set("Net gain G = --- cm⁻¹");self.loss_var.set("Optical loss α = --- cm⁻¹");self.material_label.config(text="Material gain g = (G+α)/Γ : --- cm⁻¹");self._draw()
+        self.stop();self.vsl_L=[];self.vsl_I=[];self.ses_x=[];self.ses_I=[];        self.vsl_next_um.set(self.vsl_start.get());self.ses_next_um.set(self.ses_start.get());        self.vsl_point_status.set("No VSL points measured");self.ses_point_status.set("No SES points measured");        self.gain_var.set("Net gain G = --- cm⁻¹");self.loss_var.set("Optical loss α = --- cm⁻¹");self.material_label.config(text="Material gain g = (G+α)/Γ : --- cm⁻¹");self._draw()

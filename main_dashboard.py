@@ -1,3 +1,4 @@
+import argparse
 import csv
 import os
 import threading
@@ -24,7 +25,7 @@ from measurement.stability import StabilityFrame
 class OMDLMainboard:
     """Unified OMDL main front panel with one shared HardwareManager."""
 
-    def __init__(self, root):
+    def __init__(self, root, simulation: bool = False):
         self.root = root
         self.root.title("OMDL | Optical Measurement & Characterization System")
         self.root.geometry("1700x1080")
@@ -32,8 +33,9 @@ class OMDLMainboard:
         self.root.configure(bg=C["bg"])
         self.base_dir = os.path.dirname(os.path.abspath(__file__))
         os.chdir(self.base_dir)
+        self.simulation = bool(simulation)
 
-        self.hw = HardwareManager(project_dir=self.base_dir)
+        self.hw = HardwareManager(project_dir=self.base_dir, simulation=self.simulation)
         self.hw.add_listener(self._on_hw_state)
         self.hw_lock = threading.Lock()
 
@@ -66,6 +68,7 @@ class OMDLMainboard:
         self._build_notebook()
         self._build_status()
         self._refresh_filename()
+        self._nd_choice_changed()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         # Core optical hardware is safe to initialize automatically; motor and FLIR
@@ -78,88 +81,265 @@ class OMDLMainboard:
     # Top-level UI
     # ------------------------------------------------------------------
     def _build_header(self):
-        h = tk.Frame(self.root, bg=C["white"], height=68)
+        h = tk.Frame(self.root, bg=C["white"], height=50)
         h.pack(fill=tk.X)
         h.pack_propagate(False)
-        tk.Frame(h, bg=C["green"], height=6).pack(fill=tk.X)
+        tk.Frame(h, bg=C["green"], height=4).pack(fill=tk.X)
         r = tk.Frame(h, bg=C["white"])
         r.pack(fill=tk.BOTH, expand=True, padx=14)
-        tk.Label(r, text="OMDL", font=("맑은 고딕", 18, "bold"), bg=C["white"], fg=C["green_dark"]).pack(side=tk.LEFT, padx=(3, 10))
-        tk.Label(r, text="OPTICAL MEASUREMENT & CHARACTERIZATION SYSTEM", font=("맑은 고딕", 10, "bold"), bg=C["white"], fg=C["text"]).pack(side=tk.LEFT)
-        self.global_status = tk.Label(r, text="● STARTING", font=("맑은 고딕", 9, "bold"), bg=C["white"], fg=C["yellow"])
+        tk.Label(r, text="OMDL", font=("맑은 고딕", 16, "bold"), bg=C["white"], fg=C["green_dark"]).pack(side=tk.LEFT, padx=(3, 10))
+        tk.Label(r, text="OPTICAL MEASUREMENT & CHARACTERIZATION SYSTEM", font=("맑은 고딕", 8, "bold"), bg=C["white"], fg=C["text"]).pack(side=tk.LEFT)
+        self.global_status = tk.Label(r, text="● SIMULATION" if self.simulation else "● STARTING", font=("맑은 고딕", 9, "bold"), bg=C["white"], fg=C["yellow"])
         self.global_status.pack(side=tk.RIGHT)
+        if self.simulation:
+            self.global_status.config(fg=C["yellow"])
 
     def _build_common_panel(self):
         outer = tk.Frame(self.root, bg=C["white"], bd=1, relief=tk.GROOVE)
-        outer.pack(fill=tk.X, padx=8, pady=7)
+        outer.pack(fill=tk.X, padx=7, pady=3)
 
-        r1 = tk.Frame(outer, bg=C["white"])
-        r1.pack(fill=tk.X, padx=6, pady=5)
-        hw = tk.LabelFrame(r1, text=" HARDWARE STATUS ", font=("맑은 고딕", 8, "bold"), bg=C["white"], fg=C["green_dark"], bd=1, relief=tk.GROOVE)
-        hw.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-        self.hw_labels = {}
-        for name in ["Andor CCD", "Shamrock", "Motor", "SC10 Shutter", "Power Meter", "Beam Profiler"]:
-            lab = tk.Label(hw, text=f"● {name}: OFF", font=("Consolas", 7, "bold"), bg=C["white"], fg=C["red"], anchor="w")
-            lab.pack(side=tk.LEFT, padx=7, pady=5)
-            self.hw_labels[name] = lab
+        # ================================================================
+        # TOP COMMON FRONT PANEL
+        #   LEFT   : compact hardware buttons
+        #   CENTER : Laser spec -> Power meter -> Beam area / density
+        #   BOTTOM : experiment metadata + filename + save button
+        # ================================================================
+        top = tk.Frame(outer, bg=C["white"])
+        top.pack(fill=tk.X, padx=4, pady=2)
+        top.grid_columnconfigure(0, weight=1, minsize=265)
+        top.grid_columnconfigure(1, weight=15, minsize=0)
+        top.grid_rowconfigure(0, weight=0)
 
-        ctl = tk.LabelFrame(r1, text=" CONNECTION CONTROL ", font=("맑은 고딕", 8, "bold"), bg=C["white"], fg=C["green_dark"], bd=1, relief=tk.GROOVE)
-        ctl.pack(side=tk.LEFT, padx=2)
-        button(ctl, "CORE", self.connect_core, kind="green").pack(side=tk.LEFT, padx=2, pady=3)
-        button(ctl, "MOTOR", self.connect_motor, kind="green").pack(side=tk.LEFT, padx=2, pady=3)
-        button(ctl, "FLIR", self.connect_flir, kind="green").pack(side=tk.LEFT, padx=2, pady=3)
-        button(ctl, "DISCONNECT", self.disconnect_all, kind="red").pack(side=tk.LEFT, padx=2, pady=3)
+        # ----------------------------------------------------------------
+        # LEFT: compact hardware status buttons — 6 rows × 1 column
+        # ----------------------------------------------------------------
+        hw_box = tk.LabelFrame(
+            top,
+            text=" HARDWARE — CLICK A BUTTON TO CONNECT / DISCONNECT ",
+            font=("맑은 고딕", 7, "bold"),
+            bg=C["white"], fg=C["green_dark"], bd=1, relief=tk.GROOVE,
+            width=255, height=330,
+        )
+        hw_box.grid(row=0, column=0, sticky="nsw", padx=(2, 8))
+        hw_box.grid_propagate(False)
 
-        aq = tk.LabelFrame(r1, text=" ACQUISITION ", font=("맑은 고딕", 8, "bold"), bg=C["white"], fg=C["green_dark"], bd=1, relief=tk.GROOVE)
-        aq.pack(side=tk.LEFT, padx=2)
-        self.measure_state = tk.Label(aq, text="OFF", font=("Consolas", 8, "bold"), bg=C["red_light"], fg=C["red"], padx=8)
-        self.measure_state.pack(side=tk.LEFT, pady=4)
-        button(aq, "ON", self.measure_on, kind="green").pack(side=tk.LEFT, padx=3)
-        button(aq, "OFF", self.measure_off, kind="red").pack(side=tk.LEFT, padx=3)
-        button(aq, "CAPTURE", self.capture, kind="green").pack(side=tk.LEFT, padx=3)
-        button(aq, "SAVE CSV", self.save_csv, kind="green").pack(side=tk.LEFT, padx=3)
+        hw_grid = tk.Frame(hw_box, bg=C["white"])
+        hw_grid.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.94, relheight=0.93)
+        hw_grid.grid_columnconfigure(0, weight=1)
+        self.hw_buttons = {}
+        self._hw_specs = [
+            ("Andor CCD", "ANDOR CCD", "andor"),
+            ("Shamrock", "SHAMROCK", "shamrock"),
+            ("Motor", "BSC201 MOTOR", "motor"),
+            ("SC10 Shutter", "SC10 SHUTTER", "sc10"),
+            ("Power Meter", "POWER METER", "power"),
+            ("Beam Profiler", "FLIR CAMERA", "flir"),
+        ]
+        for row_i, (key, label, _) in enumerate(self._hw_specs):
+            hw_grid.grid_rowconfigure(row_i, weight=1, uniform="hw")
+            b = tk.Button(
+                hw_grid,
+                text=f"{label}\n● OFF",
+                command=lambda k=key: self.toggle_hardware(k),
+                bg=C["red"], fg=C["white"],
+                activebackground=C["green_dark"], activeforeground=C["white"],
+                relief=tk.RAISED, bd=1,
+                font=("맑은 고딕", 8, "bold"), cursor="hand2",
+                height=2, padx=6, pady=3, justify="center", wraplength=200,
+            )
+            b.grid(row=row_i, column=0, sticky="ew", padx=4, pady=4)
+            self.hw_buttons[key] = b
 
-        p = tk.LabelFrame(r1, text=" POWER METER ", font=("맑은 고딕", 8, "bold"), bg=C["white"], fg=C["green_dark"], bd=1, relief=tk.GROOVE)
-        p.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-        self.power_label = tk.Label(p, text="Power --- mW | Avg --- | Min --- | Max ---", bg=C["green_pale"], fg=C["text"], font=("Consolas", 8, "bold"), padx=7, pady=5)
-        self.power_label.pack(fill=tk.X, padx=4, pady=3)
+        # ----------------------------------------------------------------
+        # CENTER: high-readability shared information
+        # ----------------------------------------------------------------
+        center = tk.Frame(top, bg=C["white"])
+        center.grid(row=0, column=1, sticky="ew", padx=(0, 2))
+        center.grid_columnconfigure(0, weight=1)
 
-        l = tk.LabelFrame(r1, text=" LASER SPEC ", font=("맑은 고딕", 8, "bold"), bg=C["white"], fg=C["green_dark"], bd=1, relief=tk.GROOVE)
-        l.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-        tk.Label(l, text="Pulse: ps  |  Fundamental: 1024 nm  |  Converted: 532 / 355 nm  |  1 kHz", bg=C["white"], fg=C["text"], font=("Consolas", 7, "bold"), padx=7, pady=5).pack(fill=tk.X)
+        # Laser spec: four clearly separated fields instead of one cramped string.
+        laser = tk.LabelFrame(
+            center, text=" LASER SPEC — CURRENT SETUP ",
+            font=("맑은 고딕", 8, "bold"),
+            bg=C["white"], fg=C["green_dark"], bd=1, relief=tk.GROOVE,
+        )
+        laser.grid(row=0, column=0, sticky="ew", pady=(0, 2))
+        for i in range(4):
+            laser.grid_columnconfigure(i, weight=1)
+        laser_items = [
+            ("PULSE", "ps"),
+            ("FUNDAMENTAL", "1024 nm"),
+            ("CONVERTED", "532 / 355 nm"),
+            ("REP RATE", "1 kHz"),
+        ]
+        self.laser_value_labels = {}
+        for i, (title, value) in enumerate(laser_items):
+            box = tk.Frame(laser, bg=C["green_pale"], bd=1, relief=tk.FLAT)
+            box.grid(row=0, column=i, sticky="nsew", padx=2, pady=2)
+            tk.Label(box, text=title, bg=C["green_pale"], fg=C["green_dark"],
+                     font=("맑은 고딕", 7, "bold")).pack(anchor="w", padx=5, pady=(2, 0))
+            lab = tk.Label(box, text=value, bg=C["green_pale"], fg=C["text"],
+                           font=("Consolas", 9, "bold"))
+            lab.pack(anchor="w", padx=5, pady=(0, 3))
+            self.laser_value_labels[title] = lab
 
-        r2 = tk.Frame(outer, bg=C["white"])
-        r2.pack(fill=tk.X, padx=6, pady=(0, 5))
-        bd = tk.LabelFrame(r2, text=" BEAM / DENSITY ", font=("맑은 고딕", 8, "bold"), bg=C["white"], fg=C["green_dark"], bd=1, relief=tk.GROOVE)
-        bd.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-        self.density_label = tk.Label(bd, text="Area --- cm² | Power density --- W/cm² | Energy density --- J/cm²", bg=C["green_pale"], fg=C["green_dark"], font=("Consolas", 8, "bold"), padx=7, pady=5)
-        self.density_label.pack(fill=tk.X, padx=4, pady=3)
+        # Power meter: make the four quantities visually independent.
+        p = tk.LabelFrame(
+            center, text=" POWER METER — LIVE MEASUREMENT ",
+            font=("맑은 고딕", 8, "bold"), bg=C["white"],
+            fg=C["green_dark"], bd=1, relief=tk.GROOVE,
+        )
+        p.grid(row=1, column=0, sticky="ew", pady=(0, 2))
+        for i in range(4):
+            p.grid_columnconfigure(i, weight=1)
+        self.power_metric_labels = {}
+        for i, (key, title, value) in enumerate([
+            ("power", "POWER", "--- mW"),
+            ("avg", "AVERAGE", "--- mW"),
+            ("min", "MIN", "--- mW"),
+            ("max", "MAX", "--- mW"),
+        ]):
+            box = tk.Frame(p, bg=C["green_pale"], bd=1, relief=tk.FLAT)
+            box.grid(row=0, column=i, sticky="nsew", padx=2, pady=2)
+            tk.Label(box, text=title, bg=C["green_pale"], fg=C["green_dark"],
+                     font=("맑은 고딕", 7, "bold")).pack(anchor="w", padx=5, pady=(2, 0))
+            lab = tk.Label(box, text=value, bg=C["green_pale"], fg=C["text"],
+                           font=("Consolas", 9, "bold"))
+            lab.pack(anchor="w", padx=5, pady=(0, 3))
+            self.power_metric_labels[key] = lab
+        tk.Label(p, text="LIVE — values come directly from the connected power meter.",
+                 bg=C["white"], fg=C["muted"], font=("맑은 고딕", 7), anchor="w").grid(
+                     row=1, column=0, columnspan=4, sticky="w", padx=5, pady=(0, 2)
+                 )
+
+        # Beam area/density: explicit 1 -> 2 -> 3 workflow, with generous spacing.
+        bd = tk.LabelFrame(
+            center,
+            text=" BEAM AREA & DENSITY — 1) GET AREA  2) CHECK ND  3) READ RESULT ",
+            font=("맑은 고딕", 8, "bold"), bg=C["white"],
+            fg=C["green_dark"], bd=1, relief=tk.GROOVE,
+        )
+        bd.grid(row=2, column=0, sticky="ew")
+        bd.grid_columnconfigure(1, weight=1)
+        bd.grid_columnconfigure(3, weight=1)
+
+        # Step 1: beam area
+        tk.Label(bd, text="1. AREA", bg=C["white"], fg=C["text"],
+                 font=("맑은 고딕", 7, "bold")).grid(row=0, column=0, sticky="w", padx=(6, 2), pady=4)
         self.area_method = tk.StringVar(value="1/e² ellipse")
-        ttk.Combobox(bd, textvariable=self.area_method, values=["FWHM ellipse", "1/e² ellipse", "D4σ ellipse"], state="readonly", width=16).pack(side=tk.RIGHT, padx=4, pady=3)
+        self.area_method_box = ttk.Combobox(
+            bd, textvariable=self.area_method,
+            values=["FWHM ellipse", "1/e² ellipse", "D4σ ellipse"],
+            state="readonly", width=15,
+        )
+        self.area_method_box.grid(row=0, column=1, sticky="ew", padx=3, pady=3)
+        button(bd, "GET AREA FROM BEAM PROFILER", self.use_beam_profiler_area, kind="green", width=24).grid(
+            row=0, column=2, columnspan=2, sticky="ew", padx=3, pady=3
+        )
 
-        nd = tk.LabelFrame(r2, text=" GRADATION + ND WHEEL ", font=("맑은 고딕", 8, "bold"), bg=C["white"], fg=C["green_dark"], bd=1, relief=tk.GROOVE)
-        nd.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-        self.nd_label = tk.Label(nd, text="ND --- | Ideal T --- % | Measured --- %", bg=C["white"], fg=C["text"], font=("Consolas", 8, "bold"), padx=7, pady=5)
-        self.nd_label.pack(side=tk.LEFT)
-        button(nd, "CALIBRATION TABLE", self.open_nd_table).pack(side=tk.RIGHT, padx=4, pady=3)
+        # Step 2: ND filter
+        tk.Label(bd, text="2. ND FILTER", bg=C["white"], fg=C["text"],
+                 font=("맑은 고딕", 7, "bold")).grid(row=1, column=0, sticky="w", padx=(6, 2), pady=4)
+        self.nd_choice = tk.StringVar(value="0.0 (100%)")
+        self.nd_box = ttk.Combobox(
+            bd, textvariable=self.nd_choice,
+            values=[f"{i/10:.1f} ({100 * 10 ** (-(i/10)):.4g}%)" for i in range(0, 31)],
+            state="readonly", width=15,
+        )
+        self.nd_box.grid(row=1, column=1, sticky="ew", padx=3, pady=3)
+        self.nd_box.bind("<<ComboboxSelected>>", self._nd_choice_changed)
+        button(bd, "CALIBRATION TABLE", self.open_nd_table).grid(row=1, column=2, sticky="ew", padx=3, pady=3)
+        self.nd_label = tk.Label(
+            bd, text="Ideal T: 100%  |  Measured: ---",
+            bg=C["green_pale"], fg=C["green_dark"], font=("Consolas", 7, "bold"), anchor="w", padx=5,
+        )
+        self.nd_label.grid(row=1, column=3, sticky="ew", padx=3, pady=3)
 
+        # Step 3: result — use separate large readouts so the density values stay readable.
+        tk.Label(bd, text="3. RESULT", bg=C["white"], fg=C["text"],
+                 font=("맑은 고딕", 7, "bold")).grid(row=2, column=0, sticky="nw", padx=(6, 2), pady=4)
+        result_frame = tk.Frame(bd, bg=C["white"])
+        result_frame.grid(row=2, column=1, columnspan=3, sticky="ew", padx=3, pady=2)
+        result_weights = [1, 1, 1, 2, 2]
+        for i, w in enumerate(result_weights):
+            result_frame.grid_columnconfigure(i, weight=w, uniform="density")
+
+        self.density_metric_labels = {}
+        density_metrics = [
+            ("area", "AREA", "--- cm²"),
+            ("power", "POWER", "--- mW"),
+            ("rep", "REP RATE", "1000 Hz"),
+            ("power_density", "POWER DENSITY", "--- W/cm²"),
+            ("energy_density", "ENERGY DENSITY", "--- J/cm²"),
+        ]
+        for i, (key, title, value) in enumerate(density_metrics):
+            cell = tk.Frame(result_frame, bg=C["green_pale"], bd=1, relief=tk.FLAT)
+            cell.grid(row=0, column=i, sticky="nsew", padx=2, pady=2)
+            tk.Label(cell, text=title, bg=C["green_pale"], fg=C["green_dark"],
+                     font=("맑은 고딕", 7, "bold")).pack(anchor="w", padx=7, pady=(3, 0))
+            lab = tk.Label(cell, text=value, bg=C["green_pale"], fg=C["text"],
+                           font=("Consolas", 10 if key not in ("power_density", "energy_density") else 11, "bold"))
+            lab.pack(anchor="w", padx=7, pady=(0, 4))
+            self.density_metric_labels[key] = lab
+
+        tk.Label(
+            bd,
+            text="Area = Beam Profiler ROI. Power = live meter. Select ND before interpreting measured transmission. Density updates automatically.",
+            bg=C["white"], fg=C["muted"], font=("맑은 고딕", 6), anchor="w",
+        ).grid(row=3, column=0, columnspan=4, sticky="ew", padx=6, pady=(0, 2))
+
+        # ----------------------------------------------------------------
+        # BOTTOM: experiment metadata + generated filename + save button
+        # ----------------------------------------------------------------
         r3 = tk.Frame(outer, bg=C["white"])
-        r3.pack(fill=tk.X, padx=6, pady=(0, 6))
-        cb = tk.LabelFrame(r3, text=" CSV / EXPERIMENT METADATA ", font=("맑은 고딕", 8, "bold"), bg=C["white"], fg=C["green_dark"], bd=1, relief=tk.GROOVE)
-        cb.pack(fill=tk.X, padx=2)
-        defs = [("Date", self.date_var), ("Sample", self.sample_var), ("Material", self.material_var), ("Amount", self.amount_var), ("Geometry", self.geometry_var), ("Measurement", self.measurement_var), ("Condition", self.condition_var), ("Rxx", self.replicate_var)]
+        r3.pack(fill=tk.X, padx=4, pady=(0, 4))
+        cb = tk.LabelFrame(
+            r3,
+            text=" CSV / EXPERIMENT METADATA — FILENAME IS GENERATED AUTOMATICALLY ",
+            font=("맑은 고딕", 8, "bold"), bg=C["white"],
+            fg=C["green_dark"], bd=1, relief=tk.GROOVE,
+        )
+        cb.pack(fill=tk.X, padx=1)
+        defs = [
+            ("Date", self.date_var), ("Sample", self.sample_var), ("Material", self.material_var),
+            ("Amount", self.amount_var), ("Geometry", self.geometry_var), ("Measurement", self.measurement_var),
+            ("Condition", self.condition_var), ("Rxx", self.replicate_var),
+        ]
+        # Keep metadata compact, but reserve a dedicated row for the generated filename + save button.
         for i, (lab, var) in enumerate(defs):
-            tk.Label(cb, text=lab, bg=C["white"], fg=C["text"], font=("맑은 고딕", 7, "bold")).grid(row=0, column=2*i, padx=(4, 1), pady=3)
+            col = i * 2
+            tk.Label(cb, text=lab, bg=C["white"], fg=C["text"], font=("맑은 고딕", 7, "bold")).grid(
+                row=0, column=col, padx=(4, 1), pady=2
+            )
             e = tk.Entry(cb, textvariable=var, width=10, font=("맑은 고딕", 7))
-            e.grid(row=0, column=2*i+1, padx=(0, 4), pady=3)
+            e.grid(row=0, column=col + 1, padx=(0, 4), pady=3, sticky="ew")
             e.bind("<KeyRelease>", lambda _e: self._refresh_filename())
-        tk.Label(cb, text="File:", bg=C["white"], fg=C["muted"], font=("맑은 고딕", 7, "bold")).grid(row=1, column=0, padx=4, pady=2, sticky="w")
-        tk.Label(cb, textvariable=self.filename_var, bg=C["green_pale"], fg=C["green_dark"], font=("Consolas", 7), anchor="w").grid(row=1, column=1, columnspan=15, sticky="ew", padx=4, pady=2)
-        cb.grid_columnconfigure(15, weight=1)
 
+        tk.Label(cb, text="File name", bg=C["white"], fg=C["muted"],
+                 font=("맑은 고딕", 7, "bold")).grid(row=1, column=0, padx=4, pady=4, sticky="w")
+        self.filename_entry = tk.Entry(
+            cb, textvariable=self.filename_var, state="readonly",
+            readonlybackground=C["green_pale"], fg=C["green_dark"],
+            font=("Consolas", 8), relief=tk.SUNKEN, bd=1,
+        )
+        self.filename_entry.grid(row=1, column=1, columnspan=12, sticky="ew", padx=4, pady=4)
+        button(cb, "SAVE CURRENT CSV", self.save_csv, kind="green", width=18).grid(
+            row=1, column=13, columnspan=3, sticky="ew", padx=(4, 6), pady=4
+        )
+        for c in range(16):
+            cb.grid_columnconfigure(c, weight=1 if c in (1,3,5,7,9,11,12) else 0)
+
+
+        # Small secondary controls kept out of the main measurement hierarchy.
+        aux = tk.Frame(outer, bg=C["white"])
+        aux.pack(fill=tk.X, padx=8, pady=(0, 5))
+        if self.simulation:
+            tk.Label(aux, text="SIMULATION MODE", bg=C["yellow_light"], fg=C["yellow"],
+                     font=("맑은 고딕", 7, "bold"), padx=8, pady=2).pack(side=tk.LEFT)
+        button(aux, "DISCONNECT ALL", self.disconnect_all, kind="red", width=16).pack(side=tk.RIGHT)
     def _build_notebook(self):
         box = tk.Frame(self.root, bg=C["white"], bd=1, relief=tk.GROOVE)
-        box.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
+        box.pack(fill=tk.BOTH, expand=True, padx=7, pady=(0, 4))
         self.nb = ttk.Notebook(box)
         self.nb.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         self.tabs = {}
@@ -189,22 +369,83 @@ class OMDLMainboard:
     # ------------------------------------------------------------------
     def _on_hw_state(self, state):
         def apply():
-            if state.name not in self.hw_labels:
+            button_widget = self.hw_buttons.get(state.name)
+            if button_widget is None:
                 return
-            label = self.hw_labels[state.name]
-            text = state.state.value
+            value = state.state.value
+            pretty = {
+                "CONNECTED": "● CONNECTED",
+                "CONNECTING": "● CONNECTING…",
+                "ERROR": "● ERROR",
+                "OFF": "● OFF",
+            }.get(value, f"● {value}")
             if state.detail:
                 detail = state.detail.replace("\n", " ")
-                if len(detail) > 28:
-                    detail = detail[:28] + "…"
-                text += f" | {detail}"
-            label.config(text=f"● {state.name}: {text}", fg=C["green"] if state.state.value == "CONNECTED" else C["yellow"] if state.state.value == "CONNECTING" else C["red"])
-            if state.state.value == "ERROR":
+                if len(detail) > 34:
+                    detail = detail[:34] + "…"
+                pretty += f"\n{detail}"
+            else:
+                pretty += "\nCLICK TO CONNECT" if value == "OFF" else "\nCLICK TO DISCONNECT"
+
+            if value == "CONNECTED":
+                bg, abg = C["green"], C["green_dark"]
+            elif value == "CONNECTING":
+                bg, abg = C["yellow"], "#AD7600"
+            else:
+                bg, abg = C["red"], "#9E1B1B"
+            button_widget.config(text=pretty, bg=bg, activebackground=abg)
+
+            if value == "ERROR":
                 self.status_var.set(f"{state.name}: {state.error or state.detail}")
+            elif value == "CONNECTED":
+                self.status_var.set(f"{state.name} connected")
         try:
             self.root.after(0, apply)
         except Exception:
             pass
+
+    def toggle_hardware(self, name):
+        try:
+            current = self.hw.status(name).state.value
+        except Exception as exc:
+            self.set_status(f"{name}: cannot read status — {exc}")
+            return
+        if current == "CONNECTED":
+            self.set_status(f"Disconnecting {name}…")
+            self._connect_worker(lambda: self.hw.disconnect(name), name)
+        elif current == "CONNECTING":
+            self.set_status(f"{name} is already connecting…")
+        else:
+            self.set_status(f"Connecting {name}…")
+            self._connect_worker(lambda: self.hw.connect(name), name)
+
+    def use_beam_profiler_area(self):
+        frame = self.frames.get("Beam Profiler")
+        if frame is None:
+            self.set_status("Beam Profiler tab is not available")
+            return
+        try:
+            frame.area_method.set(self.area_method.get())
+            frame.apply_area()
+            if self.beam_area_cm2:
+                self.set_status(f"Beam area loaded: {self.beam_area_cm2:.5g} cm² ({self.area_method.get()})")
+            else:
+                self.set_status("No beam area yet — draw an ROI in Beam Profiler first")
+        except Exception as exc:
+            self.set_status(f"Beam area update failed: {exc}")
+
+    def _nd_choice_changed(self, _event=None):
+        raw = self.nd_choice.get().split()[0]
+        try:
+            nd = float(raw)
+            ideal = 100.0 * 10 ** (-nd)
+        except Exception:
+            return
+        measured = self.nd_measured.get(nd, None)
+        measured_txt = "---" if measured is None else f"{float(measured):.4g}"
+        self.nd_label.config(
+            text=f"Ideal transmission: {ideal:.4g}%    |    Measured: {measured_txt}%\nUse the selected ND value when interpreting power changes."
+        )
 
     def _connect_worker(self, func, label):
         def worker():
@@ -283,7 +524,11 @@ class OMDLMainboard:
         self.max_mw = float(maximum) if maximum is not None else self.power_mw
         if rep:
             self.rep_hz = float(rep)
-        self.power_label.config(text=f"Power {self.power_mw:.5g} mW | Avg {self.avg_mw:.5g} | Min {self.min_mw:.5g} | Max {self.max_mw:.5g}")
+        if hasattr(self, "power_metric_labels"):
+            self.power_metric_labels["power"].config(text=f"{self.power_mw:.5g} mW")
+            self.power_metric_labels["avg"].config(text=f"{self.avg_mw:.5g} mW")
+            self.power_metric_labels["min"].config(text=f"{self.min_mw:.5g} mW")
+            self.power_metric_labels["max"].config(text=f"{self.max_mw:.5g} mW")
         self._update_density()
 
     def set_beam_area(self, area_um2):
@@ -310,29 +555,39 @@ class OMDLMainboard:
         self.set_status("SES optical loss updated")
 
     def _update_density(self):
-        if self.beam_area_cm2 and self.power_mw is not None and self.beam_area_cm2 > 0:
-            pd = (self.power_mw / 1000) / self.beam_area_cm2
-            ed = (self.power_mw / 1000 / max(self.rep_hz, 1)) / self.beam_area_cm2
-            self.density_label.config(text=f"Area {self.beam_area_cm2:.5g} cm² | Power density {pd:.5g} W/cm² | Energy density {ed:.5g} J/cm²")
+        area = self.beam_area_cm2
+        power = self.power_mw
+        area_txt = f"{area:.5g} cm²" if area else "--- cm²"
+        power_txt = f"{power:.5g} mW" if power is not None else "--- mW"
+        rep_txt = f"{self.rep_hz:g} Hz"
+        pd_txt = "--- W/cm²"
+        ed_txt = "--- J/cm²"
+        if area and power is not None and area > 0:
+            pd = (power / 1000) / area
+            ed = (power / 1000 / max(self.rep_hz, 1)) / area
+            pd_txt = f"{pd:.5g} W/cm²"
+            ed_txt = f"{ed:.5g} J/cm²"
+
+        labels = getattr(self, "density_metric_labels", {})
+        if labels:
+            labels["area"].config(text=area_txt)
+            labels["power"].config(text=power_txt)
+            labels["rep"].config(text=rep_txt)
+            labels["power_density"].config(text=pd_txt)
+            labels["energy_density"].config(text=ed_txt)
 
     # ------------------------------------------------------------------
     # Global controls / CSV
     # ------------------------------------------------------------------
     def measure_on(self):
-        self.measure_state.config(text="ON", bg=C["green_light"], fg=C["green"])
-        self.global_status.config(text="● MEASURING", fg=C["green"])
-        self.set_status("Measurement ON")
+        # Backward-compatible API: measurement start/stop should now be handled by the active tab.
+        self.set_status(f"Use the '{self.active_tab.get()}' tab controls to start measurement")
 
     def measure_off(self):
-        self.measure_state.config(text="OFF", bg=C["red_light"], fg=C["red"])
-        self.global_status.config(text="● READY", fg=C["green"])
-        self.set_status("Measurement OFF")
-        try:
-            self.frames["PL / ASE"].stop_live()
-        except Exception:
-            pass
+        self.set_status(f"Use the '{self.active_tab.get()}' tab controls to stop measurement")
 
     def capture(self):
+        # Backward-compatible global capture request.
         frame = self.frames.get(self.active_tab.get())
         fn = getattr(frame, "capture", None)
         if callable(fn):
@@ -342,7 +597,7 @@ class OMDLMainboard:
             except Exception as exc:
                 messagebox.showerror("Capture", str(exc))
                 return
-        self.set_status(f"Capture requested: {self.active_tab.get()}")
+        self.set_status(f"No capture action defined for {self.active_tab.get()}")
 
     def open_nd_table(self):
         w = tk.Toplevel(self.root)
@@ -400,6 +655,9 @@ class OMDLMainboard:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="OMDL unified measurement GUI")
+    parser.add_argument("--demo", "--simulation", action="store_true", help="Run without laboratory hardware")
+    args = parser.parse_args()
     root = tk.Tk()
-    app = OMDLMainboard(root)
+    app = OMDLMainboard(root, simulation=args.demo)
     root.mainloop()

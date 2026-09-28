@@ -1,0 +1,7 @@
+numpy
+matplotlib
+Pillow
+scipy
+pyserial
+pyvisa
+pylablib
