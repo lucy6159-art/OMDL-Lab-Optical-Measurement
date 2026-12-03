@@ -4,10 +4,10 @@
     "initialize_path": "C:\\Program Files\\Andor Solis"
   },
   "shamrock": {
-    "driver_dir": "C:\\Program Files\\Andor Solis"
+    "driver_dir": "C:\\Program Files\\Andor SDK\\Shamrock64"
   },
   "sc10": {
-    "port": "",
+    "port": "COM8",
     "baudrate": 9600
   },
   "power_meter": {

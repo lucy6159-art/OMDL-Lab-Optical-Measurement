@@ -1,0 +1,129 @@
+// ======================================
+// Stepper Motor Control
+// Motor: HANPOSE 23HS5628-8
+// Driver: 57HS56
+// Arduino UNO
+// ======================================
+
+// Button pins
+const int BTN_FORWARD = 2;
+const int BTN_REVERSE = 3;
+const int BTN_ENABLE  = 4;
+
+// Driver pins
+const int PUL_PIN = 5;
+const int DIR_PIN = 6;
+
+// Pulse timing (HIGH 3000us + LOW 3000us)
+const unsigned int PULSE_DELAY = 3000;
+
+// DIR setup time before pulses (driver requires settle time)
+const unsigned int DIR_SETUP_US = 50;
+
+// Motor enable state
+bool motorEnabled = false;
+
+// Current direction: 0 = none, 1 = forward, -1 = reverse
+int currentDir = 0;
+
+// D4 debounce variables
+bool lastButtonReading = HIGH;
+bool stableButtonState = HIGH;
+unsigned long lastDebounceTime = 0;
+const unsigned long DEBOUNCE_DELAY = 40;
+
+void setup() {
+  pinMode(BTN_FORWARD, INPUT_PULLUP);
+  pinMode(BTN_REVERSE, INPUT_PULLUP);
+  pinMode(BTN_ENABLE, INPUT_PULLUP);
+
+  pinMode(PUL_PIN, OUTPUT);
+  pinMode(DIR_PIN, OUTPUT);
+
+  digitalWrite(PUL_PIN, LOW);
+  digitalWrite(DIR_PIN, LOW);
+
+  Serial.begin(9600);
+  Serial.println("Stepper Motor Controller Ready");
+  Serial.println("Motor: OFF");
+}
+
+void loop() {
+  // 1. D4: Motor ON/OFF toggle
+  bool reading = digitalRead(BTN_ENABLE);
+
+  if (reading != lastButtonReading) {
+    lastDebounceTime = millis();
+  }
+
+  if (millis() - lastDebounceTime > DEBOUNCE_DELAY) {
+    if (reading != stableButtonState) {
+      stableButtonState = reading;
+
+      if (stableButtonState == LOW) {
+        motorEnabled = !motorEnabled;
+        currentDir = 0;
+
+        if (motorEnabled) {
+          Serial.println("Motor ENABLED");
+        } else {
+          Serial.println("Motor DISABLED");
+          stopMotor();
+        }
+      }
+    }
+  }
+  lastButtonReading = reading;
+
+  // 2. Motor disabled -> stop
+  if (!motorEnabled) {
+    stopMotor();
+    return;
+  }
+
+  // 3. Read direction buttons
+  bool forwardPressed = (digitalRead(BTN_FORWARD) == LOW);
+  bool reversePressed = (digitalRead(BTN_REVERSE) == LOW);
+
+  if (forwardPressed && reversePressed) {
+    stopMotor();
+    currentDir = 0;
+  }
+  else if (forwardPressed) {
+    setDirection(1);
+    stepMotor();
+  }
+  else if (reversePressed) {
+    setDirection(-1);
+    stepMotor();
+  }
+  else {
+    stopMotor();
+    currentDir = 0;
+  }
+}
+
+// Set direction only when it changes, with settle time
+void setDirection(int dir) {
+  if (dir != currentDir) {
+    digitalWrite(DIR_PIN, (dir == 1) ? HIGH : LOW);
+    delayMicroseconds(DIR_SETUP_US);
+    currentDir = dir;
+
+    Serial.print("DIR_PIN = ");
+    Serial.println(dir == 1 ? "HIGH (Forward)" : "LOW (Reverse)");
+  }
+}
+
+// Generate one step pulse
+void stepMotor() {
+  digitalWrite(PUL_PIN, HIGH);
+  delayMicroseconds(PULSE_DELAY);
+  digitalWrite(PUL_PIN, LOW);
+  delayMicroseconds(PULSE_DELAY);
+}
+
+// Stop pulse output
+void stopMotor() {
+  digitalWrite(PUL_PIN, LOW);
+}

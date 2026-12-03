@@ -56,7 +56,7 @@ class FourierAnalysisFrame(tk.Frame):
         tk.Label(top,text="RAW CCD  →  K MAPPING  →  E(λ)  →  E–K",bg=C["green_pale"],fg=C["green_dark"],font=("맑은 고딕",8,"bold"),padx=8,pady=5).pack(side=tk.RIGHT,padx=10)
 
         body=tk.Frame(self,bg=C["bg"]); body.pack(fill=tk.BOTH,expand=True,padx=8,pady=(0,8))
-        left=tk.Frame(body,bg=C["panel"],width=330,bd=1,relief=tk.RIDGE); left.pack(side=tk.LEFT,fill=tk.Y,padx=(0,8)); left.pack_propagate(False)
+        left=tk.Frame(body,bg=C["panel"],width=330,bd=1,relief=tk.RIDGE); left.pack(side=tk.LEFT,fill=tk.Y,padx=(0,8)); 
         right=tk.Frame(body,bg=C["white"],bd=1,relief=tk.RIDGE); right.pack(side=tk.RIGHT,fill=tk.BOTH,expand=True)
 
         setup=section(left,"1. FOURIER / DETECTOR SETUP")

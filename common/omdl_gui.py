@@ -39,6 +39,8 @@ def configure_style(root):
     except tk.TclError:
         pass
     style.configure("TNotebook", background=C["bg"], borderwidth=0)
+    style.configure("Vertical.TScrollbar", width=14, arrowsize=12)
+    style.configure("Horizontal.TScrollbar", height=14, arrowsize=12)
     style.configure(
         "TNotebook.Tab",
         padding=(12, 8),

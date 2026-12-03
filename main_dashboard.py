@@ -22,14 +22,76 @@ from measurement.fourier_analysis import FourierAnalysisFrame
 from measurement.stability import StabilityFrame
 
 
+class ScrollableTab(tk.Frame):
+    """Full-tab vertical scroll container for measurement pages.
+
+    The measurement page keeps its own internal LabVIEW-style layout, while
+    this outer host guarantees that every control is reachable on smaller
+    displays. Mouse-wheel scrolling is attached to all descendants.
+    """
+
+    def __init__(self, parent):
+        super().__init__(parent, bg=C["bg"])
+        self.canvas = tk.Canvas(self, bg=C["bg"], highlightthickness=0, bd=0)
+        self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vbar.set)
+        self.vbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.inner = tk.Frame(self.canvas, bg=C["bg"])
+        self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", self._sync_region)
+        self.canvas.bind("<Configure>", self._sync_width)
+        self.canvas.bind("<MouseWheel>", self._on_mousewheel, add="+")
+        self.canvas.bind("<Button-4>", self._on_mousewheel_linux, add="+")
+        self.canvas.bind("<Button-5>", self._on_mousewheel_linux, add="+")
+
+    def _sync_region(self, _event=None):
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _sync_width(self, event):
+        width = max(1, event.width)
+        self.canvas.itemconfigure(self._window, width=width)
+        self.after_idle(self._sync_region)
+
+    def add_page(self, page):
+        page.pack(in_=self.inner, fill=tk.X, expand=False, padx=0, pady=0)
+        self.after_idle(self._sync_region)
+        self._bind_wheel_recursive(page)
+        return page
+
+    def _bind_wheel_recursive(self, widget):
+        try:
+            widget.bind("<MouseWheel>", self._on_mousewheel, add="+")
+            widget.bind("<Button-4>", self._on_mousewheel_linux, add="+")
+            widget.bind("<Button-5>", self._on_mousewheel_linux, add="+")
+        except Exception:
+            pass
+        for child in widget.winfo_children():
+            self._bind_wheel_recursive(child)
+
+    def _on_mousewheel(self, event):
+        delta = int(-event.delta / 120) if event.delta else 0
+        if delta:
+            self.canvas.yview_scroll(delta, "units")
+        return "break"
+
+    def _on_mousewheel_linux(self, event):
+        self.canvas.yview_scroll(-1 if event.num == 4 else 1, "units")
+        return "break"
+
+    def scroll_top(self):
+        self.canvas.yview_moveto(0.0)
+
+
 class OMDLMainboard:
     """Unified OMDL main front panel with one shared HardwareManager."""
 
     def __init__(self, root, simulation: bool = False):
         self.root = root
         self.root.title("OMDL | Optical Measurement & Characterization System")
-        self.root.geometry("1700x1080")
-        self.root.minsize(1250, 820)
+        self.root.geometry("1700x1000")
+        self.root.minsize(1180, 760)
         self.root.configure(bg=C["bg"])
         self.base_dir = os.path.dirname(os.path.abspath(__file__))
         os.chdir(self.base_dir)
@@ -70,12 +132,22 @@ class OMDLMainboard:
         self._refresh_filename()
         self._nd_choice_changed()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.after(0, self._maximize_window)
 
         # Core optical hardware is safe to initialize automatically; motor and FLIR
         # remain user-controlled so the mainboard never causes a physical movement
         # or starts a camera stream unexpectedly.
         self.root.after(250, lambda: self.connect_core(auto=True))
         self.root.after(300, self._refresh_shared_power)
+
+    def _maximize_window(self):
+        try:
+            self.root.state("zoomed")
+        except tk.TclError:
+            try:
+                self.root.attributes("-zoomed", True)
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Top-level UI
@@ -353,12 +425,15 @@ class OMDLMainboard:
             ("Fourier Analysis", FourierAnalysisFrame),
             ("Photostability", StabilityFrame),
         ]
+        self.scroll_hosts = {}
         for name, cls in builders:
-            f = tk.Frame(self.nb, bg=C["bg"])
-            self.nb.add(f, text=f"  {name}  ")
-            self.tabs[name] = f
-            self.frames[name] = cls(f, self)
-            self.frames[name].pack(fill=tk.BOTH, expand=True)
+            host = ScrollableTab(self.nb)
+            self.nb.add(host, text=f"  {name}  ")
+            self.tabs[name] = host
+            page = cls(host.inner, self)
+            self.frames[name] = page
+            host.add_page(page)
+            self.scroll_hosts[name] = host
         self.nb.bind("<<NotebookTabChanged>>", self._tab_changed)
 
     def _build_status(self):

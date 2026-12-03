@@ -31,7 +31,7 @@ class BeamProfilerFrame(tk.Frame):
 
     def _build(self):
         top=tk.Frame(self,bg=C["white"],bd=1,relief=tk.GROOVE);top.pack(fill=tk.X,padx=8,pady=8);tk.Label(top,text="BEAM PROFILER",font=("맑은 고딕",13,"bold"),bg=C["white"],fg=C["green_dark"]).pack(side=tk.LEFT,padx=10,pady=8);self.status=tk.Label(top,textvariable=self.status_var,bg=C["yellow_light"],fg=C["yellow"],font=("Consolas",8,"bold"),padx=10,pady=5);self.status.pack(side=tk.RIGHT,padx=10)
-        body=tk.Frame(self,bg=C["bg"]);body.pack(fill=tk.BOTH,expand=True,padx=8,pady=(0,8));left=tk.Frame(body,bg=C["panel"],width=320,bd=1,relief=tk.RIDGE);left.pack(side=tk.LEFT,fill=tk.Y,padx=(0,8));left.pack_propagate(False);right=tk.Frame(body,bg=C["white"],bd=1,relief=tk.RIDGE);right.pack(side=tk.RIGHT,fill=tk.BOTH,expand=True)
+        body=tk.Frame(self,bg=C["bg"]);body.pack(fill=tk.BOTH,expand=True,padx=8,pady=(0,8));left=tk.Frame(body,bg=C["panel"],width=320,bd=1,relief=tk.RIDGE);left.pack(side=tk.LEFT,fill=tk.Y,padx=(0,8));right=tk.Frame(body,bg=C["white"],bd=1,relief=tk.RIDGE);right.pack(side=tk.RIGHT,fill=tk.BOTH,expand=True)
         cam=section(left,"1. CAMERA SOURCE — CHOOSE ONE")
         tk.Label(cam,text="Choose the camera used to acquire the beam image.",bg=C["panel"],fg=C["muted"],font=("맑은 고딕",8),anchor="w",justify="left",wraplength=285).pack(fill=tk.X,padx=2,pady=(1,4))
         source_row=tk.Frame(cam,bg=C["panel"]);source_row.pack(fill=tk.X,pady=1)

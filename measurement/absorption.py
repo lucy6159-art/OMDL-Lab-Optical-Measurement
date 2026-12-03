@@ -29,7 +29,7 @@ class AbsorptionFrame(tk.Frame):
         tk.Label(title,text="ABSORPTION",font=("맑은 고딕",13,"bold"),bg=C["white"],fg=C["green_dark"]).pack(side=tk.LEFT,padx=10,pady=8)
         tk.Label(title,text="Kymera 328i  •  300 l/mm  •  shared Andor/Shamrock session",bg=C["green_pale"],fg=C["green_dark"],font=("맑은 고딕",8,"bold"),padx=8,pady=5).pack(side=tk.RIGHT,padx=10)
         body=tk.Frame(self,bg=C["bg"]);body.pack(fill=tk.BOTH,expand=True,padx=8,pady=(0,8))
-        left=tk.Frame(body,bg=C["panel"],width=340,bd=1,relief=tk.RIDGE);left.pack(side=tk.LEFT,fill=tk.Y,padx=(0,8));left.pack_propagate(False)
+        left=tk.Frame(body,bg=C["panel"],width=340,bd=1,relief=tk.RIDGE);left.pack(side=tk.LEFT,fill=tk.Y,padx=(0,8));
         right=tk.Frame(body,bg=C["white"],bd=1,relief=tk.RIDGE);right.pack(side=tk.RIGHT,fill=tk.BOTH,expand=True)
 
         ref=section(left,"REFERENCE ACQUISITION")

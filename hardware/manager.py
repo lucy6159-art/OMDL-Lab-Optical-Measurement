@@ -58,10 +58,10 @@ class HardwareManager:
                 "initialize_path": r"C:\Program Files\Andor Solis",
             },
             "shamrock": {
-                "driver_dir": r"C:\Program Files\Andor Solis",
+                "driver_dir": r"C:\Program Files\Andor SDK\Shamrock64",
             },
             "sc10": {
-                "port": "",
+                "port": "COM8",
                 "baudrate": 9600,
             },
             "power_meter": {
